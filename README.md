@@ -76,7 +76,8 @@ flowchart TD
 
 ## Specialist definitions
 
-A specialist is defined by a Lua module and a markdown instruction file, located under either the project-local `.maki/` directory or the user's global Maki config directory.
+A specialist is defined by a Lua module and a markdown instruction file, located under either the
+project-local `.maki/` directory or the user's global Maki config directory.
 
 - Project: `<project>/.maki/lua/specialists/`
 - Global: `~/.config/maki/lua/specialists/`
@@ -473,7 +474,7 @@ require-by-string refuses this repository's layout (the entry file
 `package.path` require resolves it.
 
 ```sh
-$ just test
+just test
 ```
 
 Live-session behaviour (dispatch, cache hits, joins, nested delegation) requires

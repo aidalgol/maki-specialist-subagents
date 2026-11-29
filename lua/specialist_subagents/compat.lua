@@ -16,12 +16,12 @@
 local M = {}
 
 function M.require(dotted, sibling, reqfn)
-  reqfn = reqfn or require
-  local ok, mod = pcall(reqfn, dotted)
-  if ok and mod then
-    return mod
-  end
-  return reqfn(sibling)
+    reqfn = reqfn or require
+    local ok, mod = pcall(reqfn, dotted)
+    if ok and mod then
+        return mod
+    end
+    return reqfn(sibling)
 end
 
 return M

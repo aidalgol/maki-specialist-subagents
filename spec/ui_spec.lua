@@ -12,11 +12,11 @@ local lu = require("luaunit")
 local TestUi = {}
 
 function TestUi:test_win_opts_claims_keys_only_on_unfocused_window()
-  local Ui = require("specialist_subagents.ui")
-  local opts = Ui.win_opts()
-  if opts.keys and #opts.keys > 0 then
-    lu.assertEquals(opts.focus, false, "claimed `keys` require `focus = false`")
-  end
+    local Ui = require("specialist_subagents.ui")
+    local opts = Ui.win_opts()
+    if opts.keys and #opts.keys > 0 then
+        lu.assertEquals(opts.focus, false, "claimed `keys` require `focus = false`")
+    end
 end
 
 return TestUi

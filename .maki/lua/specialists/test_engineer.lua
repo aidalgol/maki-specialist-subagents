@@ -8,13 +8,13 @@
 -- invoke it with kind = "review" over test changes authored by someone else.
 -- delegate.reviews lets it nested-delegate fresh specs to lua-code-reviewer.
 return {
-  name = "test-engineer",
-  type = "implementation",
-  description = "Authors the LuaUnit unit tests for the pure cores in spec/, run from the repo root with `lua spec/run.lua`.",
-  instructions = "test-engineer.md",
-  model = { spec = "synthetic/hf:zai-org/GLM-5.3" },
-  review = { files = { "spec/**" } },
-  delegate = { reviews = true },
-  max_iterations = 3,
-  skills = { "maki-plugin-dev" },
+    name = "test-engineer",
+    type = "implementation",
+    description = "Authors the LuaUnit unit tests for the pure cores in spec/, run from the repo root with `lua spec/run.lua`.",
+    instructions = "test-engineer.md",
+    model = { spec = "synthetic/hf:zai-org/GLM-5.3" },
+    review = { files = { "spec/**" } },
+    delegate = { reviews = true },
+    max_iterations = 3,
+    skills = { "maki-plugin-dev" },
 }

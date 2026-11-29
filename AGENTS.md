@@ -34,7 +34,7 @@ ledger.
 ## Running the tests
 
 ```sh
-$ lua spec/run.lua
+lua spec/run.lua
 ```
 
 Run the LuaUnit suite from the repository root. Note the following
