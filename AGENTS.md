@@ -14,7 +14,7 @@ dispatched against changes made here.
 
 ## Before finishing
 
-Run `prettier --check README.md AGENTS.md`.
+Run `just format`.
 
 Dispatch the relevant area specialists in one `delegate` `targets` call (your
 judgment; see `specialist_reviews` for prior coverage). Completion requires

@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 Aidan Gauland <aidalgol+git@fastmail.net>
+#
+# SPDX-License-Identifier: 0BSD
+
+[global]
+
+# List of file/directory patterns to exclude from linting
+exclude = [
+    ".git",
+    "external",
+]
+
+respect-gitignore = true
+
+disable = [
+    "MD028" # Do not complain about blank lines between blockquotes.
+]
+
+[per-file-ignores]
+"AGENTS.md" = [
+    "MD014" # Do not require command output.
+]
+
+[MD013]
+line-length = 100
+code-blocks = false
+tables = false
+# Enable automatic line wrapping (required for --fix)
+reflow = true
+

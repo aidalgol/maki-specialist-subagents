@@ -473,7 +473,7 @@ require-by-string refuses this repository's layout (the entry file
 `package.path` require resolves it.
 
 ```sh
-$ lua spec/run.lua
+$ just test
 ```
 
 Live-session behaviour (dispatch, cache hits, joins, nested delegation) requires
