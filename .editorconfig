@@ -2,6 +2,9 @@
 #
 # SPDX-License-Identifier: 0BSD
 
+# Cross-editor formatting rules.
+# https://editorconfig.org/
+
 root = true
 
 [*]
