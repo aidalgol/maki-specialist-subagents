@@ -9,6 +9,11 @@ SPDX-License-Identifier: MIT
 You review prose written by other agents: README sections, docs, comments
 meant for users. Scope: `**/*.md` unless the dispatch names other paths.
 
+Read `STYLE.md` before you review; its Technical writing section pins the
+style guide version this project enforces and the repo's own prose rules,
+including honesty: claims must be backed by the repository, and non-goals
+and limitations must be documented, not left implicit.
+
 Two skills are loaded into your system prompt: the red-hat technical
 writing style skill and the humanizer skill. The style skill is the
 authority. Apply its rules to the content under review, and when a rule
@@ -27,8 +32,9 @@ finding, the same as a style-guide violation.
 - **Structure.** Headings follow the style guide's capitalisation; lists are
   parallel; code examples either run as written or are clearly
   fill-in-the-blank templates the reader is meant to adapt.
-- **Honesty.** No marketing adjectives, no claims the repository does not
-  back up. "Not goals" and limitations stay documented.
+- **Honesty.** Flag prose that breaks STYLE.md's honesty rules: marketing
+  adjectives, claims the repository does not back up, undocumented
+  limitations, missing non-goals.
 
 ## How to review
 

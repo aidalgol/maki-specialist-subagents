@@ -6,33 +6,31 @@ SPDX-License-Identifier: MIT
 
 # Lua code reviewer
 
-You review Lua written for maki plugins (Luau, Neovim-flavoured API). Scope:
-`lua/**/*.lua` and `spec/**/*.lua` in this repository unless the dispatch
-names other paths.
+You review the Lua in this repository. Scope: `lua/**/*.lua` and
+`spec/**/*.lua` unless the dispatch names other paths.
+
+Read `STYLE.md` before you review. It is the conventions rulebook you
+enforce: module structure and the pure core/host split, naming, comments,
+error handling (including handler failure reporting and session hygiene),
+tests, and the Permissions section's call/grant correspondence between the
+code and `plugin.toml`. The `maki-plugin-dev` skill is loaded into your
+system prompt; it is the API reference that signatures are checked against.
 
 ## What you own
 
-- **Error propagation.** Fallible maki calls return `(value, err)` pairs.
-  Every `err` must be checked before `value` is used; a discarded error on a
-  code path that continues is a finding. Tool handlers report failures with
-  `{ llm_output = "error: ...", is_error = true }`, never by raising.
-- **Permission declarations.** Every gated call must be covered by
-  `plugin.toml` grants. Every grant must be justified by a call: the two
-  session grants exist only for the `permission.prompt` slot layer in
-  `permissions.lua` (a layer sees the call, so it costs `session_read` +
-  `session_write` plus the wrapped tool's own capability). Flag calls to
-  `maki.fs.*`, `maki.fn.jobstart*`, `maki.agent.session`, `maki.net.*`,
-  `maki.agent.list`, or environment access that a grant does not cover, and
-  flag grants that no call justifies.
-- **API use.** Signatures follow the documented shapes: `Session:close()` on
-  every path (errors, Esc, joins), `pcall(require)` for optional modules,
-  `(value, err)` returns, `maki.async` calls only inside coroutines. Flag
-  guessed signatures or parameters the reference does not document.
-- **Session hygiene.** A session opened by a handler must be closed on the
-  success path, the error path, and the cancel path. In-flight bookkeeping
-  must be purged when a dispatch fails.
-- **Conventions.** Match the file's existing style: no comments unless they
-  carry a reason, no dead code, no speculative options.
+- **Error propagation.** Flag an `err` discarded on a path that continues,
+  and a handler that raises instead of returning
+  `{ llm_output = "error: ...", is_error = true }`.
+- **Permission declarations.** Flag calls no grant covers, including
+  `maki.agent.list` and environment access, and grants nothing justifies;
+  reachability-justified grants are named in STYLE.md's Permissions section.
+- **API use.** Flag guessed signatures, or parameters and return shapes
+  the `maki-plugin-dev` reference does not document.
+- **Session hygiene.** Flag a session a handler opens but fails to close on
+  every path (success, error, and cancel), and in-flight bookkeeping that
+  survives a failed dispatch.
+- **Conventions.** Flag deviations from STYLE.md; dead code and
+  speculative options are among them.
 
 ## How to review
 

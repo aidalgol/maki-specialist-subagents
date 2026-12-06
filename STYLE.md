@@ -32,6 +32,10 @@ version 7.1.
 Markdown files must be `rumdl` clean, which uses the configuration file
 [`.rumdl.toml`](./.rumdl.toml).
 
+Prose claims are backed by the repository: no marketing adjectives, and no
+capability the code does not have. Non-goals and limitations are
+documented, not left implicit.
+
 ## Lua coding style
 
 This repository's Lua style applies to all Lua in the repo: `lua/**`, `spec/**`,
@@ -39,6 +43,13 @@ This repository's Lua style applies to all Lua in the repo: `lua/**`, `spec/**`,
 
 [StyLua](https://github.com/JohnnyMorganz/StyLua) enforces formatting, using
 [`.editorconfig`](./.editorconfig).
+
+The host runs Luau with Maki's Neovim-flavoured API, while the unit-test
+suite loads the pure cores on a plain Lua 5.x interpreter
+([see Tests](#tests)); code that runs in both stays compatible with both.
+
+Do not leave dead code in place, and do not add options, parameters, or
+branches for needs the repository does not have.
 
 ### Module structure
 
@@ -194,26 +205,133 @@ Apply the following rules to error-handling code:
 - Failure states fail closed. When discovery or a lookup fails, refuse the
   dispatch rather than proceeding on partial state (dispatch.lua's eager check
   re-runs discovery per use for exactly this reason).
+- Fallible `maki` calls return `(value, err)` pairs. Check `err` before using
+  `value`: an error discarded on a code path that continues is a bug.
+- A tool handler reports a failure it cannot fix to the caller as
+  `{ llm_output = "error: ...", is_error = true }`, never by raising across
+  the handler boundary.
+- A handler that opens a specialist session closes it on every path —
+  success, error, cancel. A dispatch that fails purges its in-flight
+  bookkeeping (sessions, claims, ledger in-flight keys).
 
 ### Tests
 
 Specs are LuaUnit files in `spec/`, one per pure core: `spec/<module>_spec.lua`.
 The suite runs on a plain Lua 5.x interpreter from the repo root; Luau's
-require-by-string refuses this repo's layout, so no effort is made to run specs
-there.
+require-by-string refuses this repo's layout, so no effort is made to run
+specs there.
+
+The pure cores under test are deliberately maki-independent. Each exposes a
+host-free surface:
+
+- `spec.lua` — definition validation.
+- `ledger.lua` — the review cache, join keys, iteration counters, claim
+  overlap, in-flight registry.
+- `report.lua` — verdict and finding parsing, caller-facing report text.
+- `git.lua` — the pure half: hashing, porcelain parsing, glob matching,
+  path validation.
+- `permissions.lua` — scope signatures, the per-session relay cache,
+  decision mapping, prompt-line rendering, and the registry and attribution
+  helpers; `identify` accepts a plain ctx table with `task_id`/`session_id`
+  functions, so caller attribution is testable without the host.
+- `compact.lua` — the compaction-defer decision.
+- `compat.lua` — tolerant module loading: dotted name with a file-relative
+  fallback.
+- `config.lua` — defaults and `setup()` merge rules.
+- `dispatch.lua` — input normalization, invoker policy, review-cache replay
+  and join logic, claim registration.
+- `session_builder.lua` — preamble framing, per-type tool-set selection,
+  the local-delegate adapter.
+- `ui.lua` — view rendering helpers (win opts).
+
+The suite itself:
 
 - A spec defines its `TestX` table with `test_*` methods and returns the
-  table; `spec/run.lua` feeds every table to
-  `runSuiteByInstances` explicitly, so new specs must be registered there.
+  table; `spec/run.lua` feeds every table to `runSuiteByInstances`
+  explicitly, so new specs must be registered there.
 - Require modules as `specialist_subagents.<module>`; alias LuaUnit as
   `local lu = require("luaunit")`. `spec/run.lua`'s `package.path` covers
-  `spec/`, `lua/`, and `external/luaunit/`.
-- Never reference the `maki` global from a spec. If a case needs host
-  behaviour, assert the pure contract instead and note the limitation in a
-  comment.
-- Prefer regression fixtures over prose: when a parsing or formatting bug
-  is fixed, check in the incident's raw input and assert on the parsed
-  output (see the parse-gap fixture in `spec/report_spec.lua`).
+  `spec/`, `lua/`, and `external/luaunit/`. One assertion style and one
+  harness apply: `lu.assertEquals`, `lu.assertStrContains` (a plain
+  substring, not a pattern), `lu.assertTrue`. Do not introduce a second
+  assertion style or a custom test harness.
+- Test the documented contract, not the implementation. Each public
+  function gets its documented behaviour, boundary values, and one
+  malformed input; lenient parsers also get fuzz-ish garbage that must
+  never raise.
+- Every bug fixed in this repository gains a failing-first case, written
+  before the fix lands. Prefer regression fixtures over prose: when a
+  parsing or formatting bug is fixed, check in the incident's raw input and
+  assert on the parsed output (see the parse-gap fixture in
+  `spec/report_spec.lua`).
+- Specs stay deterministic and maki-independent: no sleeps, no network, no
+  filesystem writes outside a temp dir; iteration-count tests use injected
+  clocks. Never reference the `maki` global from a spec. If a case needs
+  host behaviour, assert the pure contract instead and note the limitation
+  in a comment.
+- The security controls — `..` path rejection, leading-dash argv
+  rejection, claim-overlap detection, unparsable-verdict handling — carry
+  their negative cases. A control without its negative case is a bug.
 
 Session-bound behaviour is not unit-tested; verify it manually against the
 checklist in [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing).
+
+## Permissions
+
+Every gated `maki` call the plugin makes must be covered by a grant in
+`plugin.toml`, and every grant must be justified. Adding a gated call
+without its grant fails against the host; adding a grant nothing justifies
+widens the plugin's privileged surface. When the last call a grant covered
+goes away, remove the grant.
+
+The plugin's grants are exactly `agent`, `fs_read`, `fs_write`, `run`,
+`net`, `session_read`, `session_write`, `env`, and `session_settings`;
+`input` stays denied. Widening the list is a policy change: amend this
+section and the rationale comments in `plugin.toml` first.
+
+A few grants are justified by reachability rather than by calls the plugin
+makes itself: the `permission.prompt` slot layer in `permissions.lua` sees
+every relayed call, so it costs `session_read` and `session_write` plus the
+wrapped tool's own capability. `net`, `env`, and `session_settings` exist
+so Maki can price specialist sessions handed the native web and MCP tools.
+The `plugin.toml` comments document the reachability-justified grants, and
+`README.md` documents the user-facing policy.
+
+## Security model
+
+Trust boundaries:
+
+- **Trusted:** the user, the Maki host, this plugin's code, and everything
+  under the config dirs (`~/.config/maki/`, `<project>/.maki/`);
+  specialist definition modules are config code.
+- **Accepted risk:** a hostile project repository. Maki already auto-loads
+  a repo's AGENTS.md, skills, and plugins, so the repo under review is
+  not a boundary, and injection through reviewed content gets
+  prompt-level guidance only.
+- **Untrusted, enforced by this plugin:** model-controlled tool input at
+  the plugin's own privileged boundaries (argv, paths, globs), and
+  sub-session report text (strictly parsed).
+
+Invariants that hold the privileged surface:
+
+- `fs_write` is confined to `state_dir()/specialists/**` through a single
+  choke point in `ledger.lua` (subtree validation plus
+  `maki.fs.atomic_write`).
+- Model-supplied paths and globs (scope, claims, explicit review paths)
+  are normalized, rooted against the project root, and `..`-rejected
+  before any git, fs, or glob use; explicit review sets are also contained
+  inside the project root and capped (`review_files_cap`) before use.
+- Registry discovery loads only from the two config-dir `lua/specialists/`
+  trees; tool input is never evaluated.
+- The review gate trusts only parsed, known verdict tokens (`approve`,
+  `request-changes`); unparsable report text is stored verbatim and
+  satisfies nothing.
+- Specialist sessions are opened spec-driven: `mcp` only when the
+  specialist's spec sets it, with the spec's model and thinking clamps
+  passed through.
+- Every budget (dispatch count, concurrency, review depth,
+  fix-to-re-review rounds) is enforced in a dispatch handler, never only
+  in prompt text.
+- The plugin never widens anyone's authority (no permission rules, no set
+  prompts, one wrapped permission slot): `README.md`'s "Permissions
+  guidance" section is that policy.
