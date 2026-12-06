@@ -11,3 +11,6 @@
 [submodule "external/humanizer"]
 	path = external/humanizer
 	url = https://github.com/blader/humanizer.git
+[submodule "external/git-commit-messages"]
+	path = external/git-commit-messages
+	url = https://gitlab.com/aidalgol-agent-skills/git-commit-messages.git

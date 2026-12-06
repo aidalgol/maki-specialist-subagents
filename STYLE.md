@@ -9,6 +9,13 @@ SPDX-License-Identifier: MIT
 This project's style guide applies to all files in this repository, excluding
 `external/`.
 
+## Commits
+
+Make commits atomic, and follow [How to Write a Git Commit
+Message](https://cbea.ms/git-commit/) for writing commit messages. If you're
+unsure how to group and describe your changes, follow the existing commit
+history as an example.
+
 ## Copyright headers
 
 All files in this repository *must* be [REUSE](https://reuse.software/)

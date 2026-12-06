@@ -49,6 +49,8 @@ requirements:
 
 - Follow STYLE.md, the project style guide; `just format` and `just lint`
   enforce the parts that the toolchain can check.
+- Use the `git-commit-messages` and `humanizer` skills when writing commit
+  messages.
 - Run `reuse annotate` on every new file to add an SPDX header.
   - Pass `--license=MIT` for code and markdown, `--license=0BSD` for
     project-config files such as `.editorconfig` and `.gitignore`.
