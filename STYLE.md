@@ -43,6 +43,9 @@ Prose claims are backed by the repository: no marketing adjectives, and no
 capability the code does not have. Non-goals and limitations are
 documented, not left implicit.
 
+"Maki" is a proper noun, and should be capitialised as such. It is only all
+lowercase when referring to the global Lua table `maki` in code.
+
 ## Lua coding style
 
 This repository's Lua style applies to all Lua in the repo: `lua/**`, `spec/**`,
@@ -64,7 +67,7 @@ A module is a locals section, then `local M = {}`, `M.*` function
 definitions, then `return M`. Pure-core modules (ledger.lua, report.lua,
 spec.lua) define the whole contract on `M`.
 
-The repo splits every module the same way: maki-independent logic in a
+The repo splits every module the same way: Maki-independent logic in a
 **pure core** above a marked host section, host plumbing below it. The host
 never leaks across the line:
 
@@ -271,7 +274,7 @@ The suite itself:
   parsing or formatting bug is fixed, check in the incident's raw input and
   assert on the parsed output (see the parse-gap fixture in
   `spec/report_spec.lua`).
-- Specs stay deterministic and maki-independent: no sleeps, no network, no
+- Specs stay deterministic and Maki-independent: no sleeps, no network, no
   filesystem writes outside a temp dir; iteration-count tests use injected
   clocks. Specs never touch a real `maki` host. A case that needs a host
   seam may define a minimal `maki` stub locally in the spec file, and must
