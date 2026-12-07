@@ -9,7 +9,9 @@
 -- Single-threaded coroutines keep the bookkeeping race-free; all disk writes
 -- go through the ledger's atomic choke point.
 
--- Tolerant require: dotted in maki, file-relative under the luau CLI.
+-- Tolerant require: dotted name first; the file-relative sibling covers
+-- loaders that refuse dotted names (Luau-style require-by-string, maki's
+-- per-config-dir sandbox).
 -- compat.require is the shared core; it cannot load itself, so load it with
 -- the same tolerant pattern inline and route the rest through it.
 local ok_compat, Compat = pcall(require, "specialist_subagents.compat")
@@ -41,6 +43,8 @@ local State = {
 
 local MAX_FINISHED = 50
 
+-- The per-project ledger state, loaded once and cached for the plugin
+-- lifetime (one Ledger.load_state per cwd).
 local function ledger_for(cwd)
     if not State.ledgers[cwd] then
         State.ledgers[cwd] = Ledger.load_state(cwd, Config.ledger_cap)
@@ -263,6 +267,11 @@ local function running_row(id, idx)
     return entry and entry.targets[idx] or nil
 end
 
+-- Publish the live session on a target row while its prompt runs, so
+-- action = "message" / "stop" can reach it. `task_id` (nil when the host
+-- exposes no task list or attribution failed) drives the notify fallback
+-- and the requested compaction; `kind` is the defaulted kind the session
+-- actually opened under.
 function M.running_attach(id, idx, sess, task_id, kind)
     local row = running_row(id, idx)
     if row then
@@ -431,6 +440,9 @@ end
 -- Scope snapshots and review dedup
 -- ---------------------------------------------------------------------------
 
+-- Snapshot for basis = "plan": the ready plan file's content as a
+-- single-file scope (fingerprinted, with the content as diff text).
+-- Returns (snapshot, nil), or (nil, error) when no ready plan exists.
 local function plan_snapshot(cwd)
     local ok, plan = pcall(function()
         return maki.plan.read({})
@@ -449,12 +461,8 @@ local function plan_snapshot(cwd)
         nil
 end
 
--- Pure containment guard on a normalized absolute path (exported for tests,
--- like M._store_finished). Belt-and-braces on top of Git.validate_relpath
--- (which already rejects `..` and leading dashes): re-checks that the
--- lexically-normalized absolute path really sits inside the project root, so
--- absolute or symlinked-out paths cannot slip through. Returns the relpath,
--- nil when outside the root.
+-- Lexical path normalization: collapse `.` and `..` segments and
+-- backslashes into a clean slash-separated path, no fs involvement.
 local function norm_abs(p)
     local s = p:gsub("\\", "/")
     local root_prefix = s:sub(1, 1) == "/" and "/" or ""
@@ -469,6 +477,12 @@ local function norm_abs(p)
     return root_prefix .. table.concat(segs, "/")
 end
 
+-- Pure containment guard on a normalized absolute path (exported for
+-- tests, like M._store_finished). Belt-and-braces on top of
+-- Git.validate_relpath (which already rejects `..` and leading dashes):
+-- re-checks that the lexically-normalized absolute path really sits
+-- inside the project root, so absolute or symlinked-out paths cannot
+-- slip through. Returns the relpath, nil when outside the root.
 function M._review_path_in_root(cwd, abs)
     if type(cwd) ~= "string" or type(abs) ~= "string" then
         return nil
@@ -574,6 +588,10 @@ local function files_snapshot(cwd, scope)
         nil
 end
 
+-- Snapshot for a dispatch target: plan, explicit-files, or git-changed
+-- scope (see plan_snapshot / files_snapshot / Git.changed_snapshot), with
+-- per-file diff text capped for the brief (per-file 20000, total 60000
+-- bytes).
 local function changed_snapshot(cwd, scope)
     if scope.basis == "plan" then
         return plan_snapshot(cwd)
@@ -668,6 +686,10 @@ local function resolve_review_files(state, target, spec, snap, force_review)
     return out, cached, context
 end
 
+-- Merge per-file ledger entries into one changeset verdict: the worst
+-- verdict wins (request-changes beats approve), findings and summaries
+-- are prefixed with their file's path. Returns (verdict, findings,
+-- summary-or-nil); defaults to approve for an empty entry list.
 local function combined_verdict(entries)
     local verdict = "approve"
     local findings = {}
@@ -810,6 +832,8 @@ local function drop_claim(row)
     end
 end
 
+-- Add a task target's glob claims to the active-sibling registry.
+-- Returns the row, for identity-scoped removal by drop_claim.
 local function register_claim(target)
     local row = {
         claims = target.claims,
@@ -1371,8 +1395,10 @@ function M.request_compact(parent_session, task_id)
     return ok and queued == true
 end
 
--- `action = "status" | "message" | "stop"`: query or reach the specialists
--- of in-flight dispatches. Main-only for message/stop (action_error).
+-- The action = "status" | "message" | "stop" handler: query or reach the
+-- specialists of in-flight dispatches opened by the caller's session
+-- (message/stop are main-only, enforced by action_error). Returns
+-- (text, is_error).
 function M.handle_action(ctx, input, invoker)
     local aerr = M.action_error(input, invoker)
     if aerr then

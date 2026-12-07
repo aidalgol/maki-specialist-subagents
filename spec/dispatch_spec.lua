@@ -1207,6 +1207,8 @@ function TestDispatch:test_host_helper_guards_are_all_false_without_a_host()
 end
 
 function TestDispatch:test_owned_task_matches_id_name_and_ownership_with_a_stubbed_host()
+    -- Stub emulates the maki.task.list seam owned_task re-verifies
+    -- ownership against (live task of ours under "<spec>:<kind>").
     _G.maki = {
         task = {
             list = function()
@@ -1258,6 +1260,8 @@ function TestDispatch:test_owned_task_matches_id_name_and_ownership_with_a_stubb
 end
 
 function TestDispatch:test_message_task_passes_task_scoped_options_with_a_stubbed_host()
+    -- Stub emulates maki.session.notify's (sent, err) return, capturing
+    -- the (text, opts) it was called with.
     local notified = {}
     _G.maki = {
         session = {

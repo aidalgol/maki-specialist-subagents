@@ -28,6 +28,9 @@
 -- reports every dropped tool. The plugin holds `net`,
 -- so the native `webfetch`/`websearch` tools are handed over like any other
 -- tool; whether web calls are allowed is maki's permission machinery.
+-- Tolerant require: dotted name first; the file-relative sibling covers
+-- loaders that refuse dotted names (Luau-style require-by-string, maki's
+-- per-config-dir sandbox).
 local function req(dotted, sibling)
     local ok, mod = pcall(require, dotted)
     if ok and mod then

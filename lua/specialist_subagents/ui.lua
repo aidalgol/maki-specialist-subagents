@@ -2,7 +2,12 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- /specialists command view: catalog, live invocations, recent coverage.
+-- Host-facing UI helpers: the /specialists command's buffer rendering
+-- (catalog, live invocations, recent coverage), its floating window
+-- options, and the command entry point. Everything but win_opts needs the
+-- host (show touches maki.ui / maki.uv; render draws through the host
+-- buffer and reads the catalog via the registry), so only win_opts is
+-- unit-tested.
 
 local M = {}
 
@@ -135,6 +140,7 @@ function M.render(buf, cwd, dispatch_state)
     end
 end
 
+-- Window options for the /specialists float (pure; unit-tested).
 function M.win_opts()
     return {
         title = "/specialists",

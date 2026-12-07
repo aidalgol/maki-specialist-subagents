@@ -51,6 +51,7 @@ else
     end
 end
 
+-- One 32-bit FNV-1a lane over `data`, seeded with `basis`.
 local function fnv1a_32(data, basis)
     local h = basis
     for i = 1, #data do
@@ -265,11 +266,16 @@ function M.run_git(cwd, args, timeout_ms)
     return res.stdout or "", nil
 end
 
+-- Whether `cwd` sits inside a git work tree. Returns (bool, err): err is
+-- set when the rev-parse itself failed (including the plain not-a-repo
+-- case, which also reports false).
 function M.is_git_repo(cwd)
     local out, err = M.run_git(cwd, { "rev-parse", "--is-inside-work-tree" })
     return out ~= nil and out:find("true", 1, true) ~= nil, err
 end
 
+-- The HEAD commit id of `cwd`, whitespace-trimmed; (nil, err) when HEAD
+-- is unavailable (empty repo, not a repo).
 function M.base_oid(cwd)
     local out, err = M.run_git(cwd, { "rev-parse", "HEAD" })
     if not out then
@@ -278,6 +284,8 @@ function M.base_oid(cwd)
     return (out:gsub("%s+$", ""))
 end
 
+-- The changed files of `cwd` as parse_porcelain entries (both sides of
+-- renames included); (nil, err) when the status call fails.
 function M.changed_files(cwd)
     local out, err = M.run_git(cwd, {
         "status",

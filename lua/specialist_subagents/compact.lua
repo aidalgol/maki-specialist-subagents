@@ -27,7 +27,9 @@
 -- Cost: an agent.* layer needs `agent` + `session_read` + `session_write`,
 -- all held (see plugin.toml).
 
--- Tolerant require: dotted in maki, file-relative under the luau CLI.
+-- Tolerant require: dotted name first; the file-relative sibling covers
+-- loaders that refuse dotted names (Luau-style require-by-string, maki's
+-- per-config-dir sandbox).
 local ok_compat, Compat = pcall(require, "specialist_subagents.compat")
 if not ok_compat or type(Compat) ~= "table" then
     Compat = require("./compat")

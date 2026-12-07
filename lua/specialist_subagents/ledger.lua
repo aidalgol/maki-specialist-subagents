@@ -6,14 +6,17 @@
 -- content AND review-time scope context, join keys, and fix<->re-review
 -- iteration bookkeeping.
 --
--- The pure core (everything above the maki section) is unit-tested without
--- the host. Persistence goes through one choke point that validates the
--- target subtree (`state_dir()/specialists/<hash(project cwd)>/`) and writes
--- with maki.fs.atomic_write.
+-- The pure core (everything above the maki-backed plumbing banner) is
+-- unit-tested without the host. Persistence goes through one choke point
+-- that validates the target subtree
+-- (`state_dir()/specialists/<hash(project cwd)>/`) and writes with
+-- maki.fs.atomic_write.
 
 local M = {}
 
--- Tolerant require: dotted in maki, file-relative under the luau CLI.
+-- Tolerant require: dotted name first; the file-relative sibling covers
+-- loaders that refuse dotted names (Luau-style require-by-string, maki's
+-- per-config-dir sandbox).
 local function req(dotted, sibling)
     local ok, mod = pcall(require, dotted)
     if ok and mod then
@@ -29,6 +32,8 @@ local fnv1a = Git.fnv1a
 -- Pure core
 -- ---------------------------------------------------------------------------
 
+-- Canonical scope identity: the scope's file paths sorted and joined with
+-- NUL separators, so any order of the same set yields the same key.
 function M.scope_key(files)
     local sorted = {}
     for _, f in ipairs(files or {}) do
@@ -67,6 +72,8 @@ function M.entry_key(specialist, path, fingerprint, context)
     return table.concat({ specialist, path, fingerprint, context or "" }, "\0")
 end
 
+-- Fresh ledger state: empty in-flight registry, entry table, LRU order,
+-- and the default entry cap (overridable per load/record call).
 function M.new_state()
     return {
         in_flight = {}, -- join_key -> { specialist, files, fingerprint, result }
@@ -76,14 +83,18 @@ function M.new_state()
     }
 end
 
+-- The in-flight record under a join key, or nil when nothing is running.
 function M.in_flight_get(state, key)
     return state.in_flight[key]
 end
 
+-- Store an in-flight record under a join key (dispatch builds the record).
 function M.in_flight_put(state, key, rec)
     state.in_flight[key] = rec
 end
 
+-- Remove and return the in-flight record under a join key (on completion
+-- or purge).
 function M.in_flight_pop(state, key)
     local rec = state.in_flight[key]
     state.in_flight[key] = nil
@@ -142,6 +153,9 @@ function M.iteration_key(implementer, reviewer, scope)
     return table.concat({ implementer or "main", reviewer, M.scope_key(scope) }, "\0")
 end
 
+-- The recorded round count for an iteration key: 0 when absent, and 0
+-- with the entry dropped once `now - rec.at` exceeds `ttl` (the cap
+-- resets after the TTL).
 function M.count_iterations(it, key, now, ttl)
     local rec = it[key]
     if not rec then
@@ -154,6 +168,8 @@ function M.count_iterations(it, key, now, ttl)
     return rec.count
 end
 
+-- Increment (creating on first use) the round count for an iteration key
+-- and stamp it with `now`. Returns the new count.
 function M.bump_iterations(it, key, now)
     local rec = it[key]
     if not rec then
@@ -183,6 +199,10 @@ local function claim_parts(pattern)
     return prefix, suffix
 end
 
+-- Whether two glob claims can match a common path: their literal
+-- prefixes must be prefix-compatible and their suffixes
+-- suffix-compatible (wildcard characters stripped). Deliberately
+-- over-approximates.
 function M.claims_overlap(a, b)
     local pa, sa = claim_parts(a)
     local pb, sb = claim_parts(b)

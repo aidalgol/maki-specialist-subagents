@@ -17,7 +17,9 @@
 
 local M = {}
 
--- Tolerant require: dotted in maki, file-relative under the luau CLI.
+-- Tolerant require: dotted name first; the file-relative sibling covers
+-- loaders that refuse dotted names (Luau-style require-by-string, maki's
+-- per-config-dir sandbox).
 local function req(dotted, sibling)
     local ok, mod = pcall(require, dotted)
     if ok and mod then

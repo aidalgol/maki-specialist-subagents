@@ -29,7 +29,9 @@
 -- go through the relay like any other prompted call; whether web tools are
 -- allowed in a project is decided by its Maki permission rules and prompts.
 
--- Tolerant require: dotted in maki, file-relative under the luau CLI.
+-- Tolerant require: dotted name first; the file-relative sibling covers
+-- loaders that refuse dotted names (Luau-style require-by-string, maki's
+-- per-config-dir sandbox).
 -- compat.require is the shared core; it cannot load itself, so load it with
 -- the same tolerant pattern inline and route the rest through it.
 local ok_compat, Compat = pcall(require, "specialist_subagents.compat")
@@ -97,6 +99,8 @@ function M.decision_for(cache, sig)
     return nil
 end
 
+-- Record an "allow for this specialist session" verdict under a
+-- signature, so later prompts for the same tool + scopes skip the window.
 function M.cache_store(cache, sig)
     if type(cache) == "table" and sig then
         cache[sig] = true
@@ -208,6 +212,10 @@ end
 -- Registry
 -- ---------------------------------------------------------------------------
 
+-- Register a live specialist session under `session_key` (the id the sub
+-- session's tool calls report through ctx:task_id()/ctx:session_id()),
+-- recording its name and kind and giving it a fresh relay cache. Returns
+-- true when registered.
 function M.track(session_key, meta)
     if type(session_key) ~= "string" or session_key == "" or type(meta) ~= "table" then
         return false
@@ -232,10 +240,12 @@ function M.untrack(session_key)
     return true
 end
 
+-- The tracked entry for a session key, or nil when unknown.
 function M.tracked(session_key)
     return tracked[session_key]
 end
 
+-- How many specialist sessions are currently tracked.
 function M.tracked_count()
     local n = 0
     for _ in pairs(tracked) do
@@ -348,6 +358,8 @@ end
 
 local relay_logged = false
 
+-- One-time info log for the first relay engagement (the host log call is
+-- pcall'd; logging must never break the relay).
 local function log_once(caller_id, session_id, via)
     if relay_logged then
         return
@@ -395,8 +407,6 @@ function M.adopt(task_id)
     return nil
 end
 
--- Map the call's context to a tracked specialist session, or nil for calls
--- this plugin must not answer (main session, other plugins' subs).
 -- Ids of the tasks currently listed for the focused session, or nil when
 -- maki.task.list is unavailable. Used to re-verify that a tracked session is
 -- still alive before relaying: a session attributed via the adopt() fallback
@@ -423,6 +433,10 @@ local function live_task_ids()
     return live
 end
 
+-- Map the call's context to a tracked specialist session, or nil for calls
+-- this plugin must not answer (main session, other plugins' subs). Tries
+-- the task id, then the session id, re-verifies liveness for adopted
+-- entries, and falls back to adopt() for unregistered subagent calls.
 function M.identify(ctx)
     if type(ctx) ~= "table" and type(ctx) ~= "userdata" then
         return nil

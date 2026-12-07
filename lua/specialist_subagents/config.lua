@@ -62,6 +62,11 @@ local M = {
     compact_specialists = true,
 }
 
+-- Merge user overrides into the defaults. Only keys already present in
+-- the defaults merge, and only when the value's type matches the
+-- default's type: unknown keys and type mismatches are ignored, never
+-- errors. `opts` nil (or not a table) keeps the defaults. Returns the
+-- module table.
 function M.setup(opts)
     if type(opts) ~= "table" then
         return M

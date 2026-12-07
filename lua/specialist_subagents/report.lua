@@ -87,6 +87,12 @@ local function finding_parts(line)
     return nil, nil
 end
 
+-- Extract the gate verdict from a review report. Scans every line for a
+-- `VERDICT:` marker (markdown and leading prose tolerated), normalizes the
+-- value, and maps known tokens ("approve", "request-changes", and common
+-- variants) to their canonical form. Returns the canonical verdict string,
+-- or nil when the text holds no VERDICT line or only an unknown token:
+-- an unparsable verdict satisfies no review gate.
 function M.parse_verdict(text)
     if type(text) ~= "string" then
         return nil
@@ -115,6 +121,11 @@ function M.parse_verdict(text)
     return verdict
 end
 
+-- Extract the one-line summary from a review report. Matches an inline
+-- `SUMMARY:` value; when that is empty or the word is a bare heading
+-- ("### Summary"), collects the lines that follow it until the next
+-- section marker or blank line. Returns the summary with markdown
+-- stripped, or nil when the report has none.
 function M.parse_summary(text)
     if type(text) ~= "string" then
         return nil
@@ -161,6 +172,11 @@ function M.parse_summary(text)
     return nil
 end
 
+-- Extract the findings from a report's FINDINGS section. Accepts
+-- explicitly numbered items, bullets, and bold-anchored lines, inside a
+-- block that opens at a `FINDINGS:` line or heading. Returns an ordered
+-- list of { n, text } rows -- n is the item's explicit number when given,
+-- else its sequential position; empty when there is no findings block.
 function M.parse_findings(text)
     local findings = {}
     if type(text) ~= "string" then
@@ -230,6 +246,7 @@ end
 -- Report formatting
 -- ---------------------------------------------------------------------------
 
+-- Token cost as "X.Xk in / Y.Yk out", or nil when no counts are known.
 local function fmt_tokens(r)
     if not r.tokens then
         return nil
@@ -247,6 +264,8 @@ local function fmt_tokens(r)
     return table.concat(parts, " / ")
 end
 
+-- A duration in ms as a short human string: ms below one second, else
+-- seconds with one decimal.
 local function fmt_duration(ms)
     if not ms then
         return nil
@@ -257,6 +276,7 @@ local function fmt_duration(ms)
     return string.format("%.1fs", ms / 1000)
 end
 
+-- The invocation chain as "main -> reviewer(review)"; "main" when empty.
 local function fmt_chain(chain)
     if not chain or #chain == 0 then
         return "main"
@@ -268,6 +288,7 @@ local function fmt_chain(chain)
     return table.concat(names, " -> ")
 end
 
+-- Cached/joined/forced annotation for a target header; "" when none apply.
 local function target_flags(r)
     local flags = {}
     if r.cached then
@@ -285,6 +306,9 @@ local function target_flags(r)
     return " [" .. table.concat(flags, ", ") .. "]"
 end
 
+-- First line of one target's section:
+-- "== name (kind) -- state [flags]", the state being the verdict for a
+-- finished review.
 local function target_header(r)
     local head = string.format("== %s (%s)", r.specialist, r.kind or "?")
     local state = r.status
