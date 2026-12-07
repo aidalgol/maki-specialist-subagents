@@ -261,10 +261,7 @@ The suite itself:
   explicitly, so new specs must be registered there.
 - Require modules as `specialist_subagents.<module>`; alias LuaUnit as
   `local lu = require("luaunit")`. `spec/run.lua`'s `package.path` covers
-  `spec/`, `lua/`, and `external/luaunit/`. One assertion style and one
-  harness apply: `lu.assertEquals`, `lu.assertStrContains` (a plain
-  substring, not a pattern), `lu.assertTrue`. Do not introduce a second
-  assertion style or a custom test harness.
+  `spec/`, `lua/`, and `external/luaunit/`.
 - Test the documented contract, not the implementation. Each public
   function gets its documented behaviour, boundary values, and one
   malformed input; lenient parsers also get fuzz-ish garbage that must
