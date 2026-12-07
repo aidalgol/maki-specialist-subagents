@@ -5,7 +5,7 @@
 -- Permission relay pure core: scope signatures, session cache, decision
 -- mapping, prompt rendering, and caller attribution. The layer body itself
 -- (UI prompt, slot install) needs the maki host and is covered by the live
--- verification checklist in the README.
+-- verification checklist in CONTRIBUTING.md.
 
 local lu = require("luaunit")
 
@@ -294,30 +294,10 @@ function TestPermissions:test_diff_new_task_skips_malformed_entries_and_bad_args
     lu.assertEquals(Permissions.diff_new_task(42, {}, "x", "review"), nil)
 end
 
-function TestPermissions:test_task_id_for_reads_the_host_task_list_or_returns_nil()
-    -- Host-bound wrapper around diff_new_task (no track side effect): nil
-    -- without a host, the pure diff result with a minimal global maki stub,
-    -- per the _G.maki stub convention used across the suite.
+function TestPermissions:test_task_id_for_returns_nil_without_a_host()
+    -- Host-bound wrapper around diff_new_task (no track side effect); without
+    -- a host, task_id_for reports no id rather than raising.
     lu.assertEquals(Permissions.task_id_for(nil, {}, "r", "review"), nil, "no host: nil")
-    local tasks = { { id = "sub-9", plugin = "project/init.lua", name = "r:review" } }
-    _G.maki = { task = {
-        list = function()
-            return tasks
-        end,
-    } }
-    local ok, err = pcall(function()
-        lu.assertEquals(Permissions.task_id_for(nil, { ["sub-old"] = true }, "r", "review"), "sub-9")
-        lu.assertEquals(Permissions.tracked("sub-9"), nil, "task_id_for does not track")
-        -- a raising task.list is absorbed: no id, not an error
-        _G.maki.task.list = function()
-            error("host boom")
-        end
-        lu.assertEquals(Permissions.task_id_for(nil, {}, "r", "review"), nil)
-    end)
-    _G.maki = nil
-    if not ok then
-        error(err)
-    end
 end
 
 return TestPermissions

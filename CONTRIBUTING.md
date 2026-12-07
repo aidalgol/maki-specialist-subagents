@@ -96,3 +96,27 @@ manual testing.
     with overlapping claims in one fan-out; expect neither a warning nor a
     refusal. Confirm a foreground task still refuses against a
     still-running background dispatch with overlapping claims.
+14. Corrupt `ledger.json`: write garbage to the state file, `/reload`, and
+    run a review; expect one warning, no error, and cache-miss behaviour
+    (a fresh ledger).
+15. Unreadable `ledger.json`: make the state file unreadable, `/reload`,
+    and run a review; expect one warning, no error, and a fresh ledger.
+16. Wrong-shaped `ledger.json`: write valid JSON without an `entries`
+    table, `/reload`, and run a review; expect one warning, no error, and a
+    fresh ledger.
+17. Missing `ledger.json` (first run): remove the state file, `/reload`,
+    and run a review; expect a fresh ledger and no warning.
+18. Persist failure: make the state directory unwritable and run a review;
+    expect one warning and a report that still succeeds.
+19. Discovery failure: deny read on a `lua/specialists/` tree; expect the
+    scan failure reported as a discovery error, not "no specialists
+    found". A missing global config directory stays quiet.
+20. Broken specialist definition: add a definition that fails validation
+    (for example, `type = "bogus"`), `/reload`, and run `delegate`; expect
+    a refusal naming the definition error, not "unknown specialist".
+21. Message fallback: send `action = "message"` to a background specialist
+    whose send fails; expect the row to report the task-notify fallback.
+22. Purge on raise: break a specialist so its pipeline raises mid-dispatch
+    (for example, a skill the host cannot load), then immediately
+    re-dispatch; expect the claim row, concurrency slot, and in-flight
+    entry released, with no duplicate refusal.

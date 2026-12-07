@@ -248,8 +248,8 @@ host-free surface:
 - `compat.lua` — tolerant module loading: dotted name with a file-relative
   fallback.
 - `config.lua` — defaults and `setup()` merge rules.
-- `dispatch.lua` — input normalization, invoker policy, review-cache replay
-  and join logic, claim registration.
+- `dispatch.lua` — input normalization, invoker policy, review-cache replay,
+  claim registration.
 - `session_builder.lua` — preamble framing, per-type tool-set selection,
   the local-delegate adapter.
 - `ui.lua` — view rendering helpers (win opts).
@@ -267,19 +267,23 @@ The suite itself:
   malformed input; lenient parsers also get fuzz-ish garbage that must
   never raise.
 - Every bug fixed in this repository gains a failing-first case, written
-  before the fix lands. Prefer regression fixtures over prose: when a
-  parsing or formatting bug is fixed, check in the incident's raw input and
-  assert on the parsed output (see the parse-gap fixture in
-  `spec/report_spec.lua`).
+  before the fix lands, when the fixed behaviour does not need the Maki
+  API. Host-dependent fixes are verified against the checklist in
+  [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing) instead. Prefer
+  regression fixtures over prose: when a parsing or formatting bug is
+  fixed, check in the incident's raw input and assert on the parsed output
+  (see the parse-gap fixture in `spec/report_spec.lua`).
 - Specs stay deterministic and Maki-independent: no sleeps, no network, no
   filesystem writes outside a temp dir; iteration-count tests use injected
-  clocks. Specs never touch a real `maki` host. A case that needs a host
-  seam may define a minimal `maki` stub locally in the spec file, and must
-  restore the global afterwards (see the stub at the top of
-  `spec/ledger_spec.lua`). The stub's comment says what host behaviour it
-  emulates. Every other reference to the `maki` global stays out of specs.
-  Where host behaviour cannot be emulated by a stub, assert the pure
-  contract instead and note the limitation in a comment.
+  clocks. Specs never touch a real `maki` host, and mocking or stubbing
+  `maki` functions is not allowed. A stub emulates one release's host
+  behaviour and goes stale on the next release, reporting false tests.
+  Anything that needs the Maki API cannot be unit tested; assert the pure
+  contract instead, note the limitation in a comment, and verify the
+  host-dependent behaviour against the checklist in
+  [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing). The only permitted
+  reference to the `maki` global in a spec is an assertion on its absence,
+  as in the no-host guard test in `spec/dispatch_spec.lua`.
 - The security controls — `..` path rejection, leading-dash argv
   rejection, claim-overlap detection, unparsable-verdict handling — carry
   their negative cases. A control without its negative case is a bug.
