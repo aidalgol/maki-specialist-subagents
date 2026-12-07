@@ -11,6 +11,7 @@ return {
     description = "Reviews documentation and prose against the red-hat technical writing style and flags AI tells with the humanizer skill.",
     instructions = "technical-writer.md",
     model = { spec = "synthetic/hf:zai-org/GLM-5.3" },
+    thinking = "high",
     review = { files = { "**/*.md" } },
     skills = { "red-hat-tech-writing-style", "humanizer" },
 }

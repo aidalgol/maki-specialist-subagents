@@ -10,6 +10,7 @@ return {
     description = "Reviews the plugin's privileged surface: trust boundaries, privilege grants, argv/path/state injection, budgets.",
     instructions = "security-engineer.md",
     model = { spec = "synthetic/hf:zai-org/GLM-5.3" },
+    thinking = "xhigh",
     review = {
         files = {
             "lua/**/*.lua",
