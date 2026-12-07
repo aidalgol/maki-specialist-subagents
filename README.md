@@ -110,7 +110,8 @@ return {
     -- spec = "..."  -- Pins one model; wins if both tier and spec are set.
   },
 
-  -- Optional. Capped at the parent's thinking level.
+  -- Optional. Inherits the parent setting if omitted, and is capped at it if
+  -- specified.
   thinking = "low",
 
   -- Optional.
