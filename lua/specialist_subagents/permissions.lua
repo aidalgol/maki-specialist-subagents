@@ -563,20 +563,28 @@ function M.prompt_window(entry, req, sig)
     end
 end
 
+-- Run the prompt window with the layer's error containment: a raise
+-- inside the window (recv failure, host API change) degrades to
+-- (nil, open-failed guidance) naming the error, never a raise across the
+-- slot boundary. Returns (decision | nil, guidance | nil).
 function M.ask_user(entry, req, sig)
-    local ok, decision, guidance = pcall(M.prompt_window, entry, req, sig)
+    local ok, window_or_err, guidance = pcall(M.prompt_window, entry, req, sig)
     if not ok then
         -- an error escaping the window loop (recv failure etc.) must not leave
-        -- the status hint implying a pending permission decision
+        -- the status hint implying a pending permission decision; the error
+        -- text reaches the denied sub, like prompt_window's own open failure
         pcall(function()
             maki.ui.set_status_hint(nil)
         end)
-        return nil, M.GUIDANCE_OPEN_FAILED
+        return nil, M.GUIDANCE_OPEN_FAILED .. " (" .. tostring(window_or_err) .. ")"
     end
-    return decision, guidance
+    return window_or_err, guidance
 end
 
--- The `permission.prompt` layer body.
+-- The permission.prompt layer body: pass non-specialist callers through
+-- untouched; show our specialists' prompts to the user in the parent UI
+-- and relay the decision (or the session cache's). Returns the decision
+-- table.
 function M.relay(prev, req, ctx)
     if not Config.permission_relay then
         return prev(req, ctx)
@@ -611,9 +619,17 @@ function M.install()
     if type(maki) ~= "table" or type(maki.api) ~= "table" or type(maki.api.set_slot) ~= "function" then
         return false
     end
-    maki.api.set_slot("permission.prompt", function(prev, req, ctx)
+    local ok_slot, slot_err = pcall(maki.api.set_slot, "permission.prompt", function(prev, req, ctx)
         return M.relay(prev, req, ctx)
     end)
+    if not ok_slot then
+        -- fail closed: without the layer, gated calls from specialist
+        -- sessions keep being denied outright
+        pcall(function()
+            maki.log.warn("specialist-subagents: permission relay install failed: " .. tostring(slot_err))
+        end)
+        return false
+    end
     installed = true
     return true
 end

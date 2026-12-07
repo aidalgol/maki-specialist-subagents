@@ -89,11 +89,30 @@ local function clamp_tool_names(defs, allowed)
     return out
 end
 
+-- ---------------------------------------------------------------------------
+-- maki-backed plumbing
+-- ---------------------------------------------------------------------------
+
+-- Host presence: session opening is host-bound end to end, so tool_defs
+-- and system_prompt assert via require_maki() first (open_session reaches
+-- both through its first call). The pure selection helpers in this module
+-- (select_tool_defs, reduce_defs_on_error, preamble, build_local_delegate)
+-- stay host-free.
+local function require_maki()
+    if type(maki) ~= "table" or type(maki.agent) ~= "table" then
+        error("session building requires the maki host", 2)
+    end
+end
+
 -- Assemble the tool definitions for one specialist session.
 function M.tool_defs(ctx, spec, kind)
-    local defs, err = maki.agent.tools(ctx, { audience = "general_sub" })
+    require_maki()
+    local ok, defs, terr = pcall(maki.agent.tools, ctx, { audience = "general_sub" })
+    if not ok then
+        return nil, tostring(defs)
+    end
     if not defs then
-        return nil, err
+        return nil, terr
     end
     return M.select_tool_defs(defs, spec, kind)
 end
@@ -181,12 +200,21 @@ end
 -- maki's own view of skills (`skill` tool) with a direct fs read of the
 -- documented skill roots as fallback, then injected into the system prompt.
 local SKILL_DIRS_PROJECT = { ".maki/skills", ".claude/skills", ".opencode/skills", ".agents/skills" }
+-- Read a skill body from `<dir>/<name>/SKILL.md` or `<dir>/<name>.md`;
+-- nil when neither is readable. All fs use is pcall'd: a hostile path or
+-- absent directory degrades to "no body", never a raise.
 local function read_skill_file(dir, name)
-    local body = maki.fs.read(maki.fs.joinpath(dir, name, "SKILL.md"))
-    if body then
-        return body
+    local function try(make_path)
+        local ok, body = pcall(function()
+            return maki.fs.read(make_path())
+        end)
+        return ok and body or nil
     end
-    return maki.fs.read(maki.fs.joinpath(dir, name .. ".md"))
+    return try(function()
+        return maki.fs.joinpath(dir, name, "SKILL.md")
+    end) or try(function()
+        return maki.fs.joinpath(dir, name .. ".md")
+    end)
 end
 
 local function load_skill_body(ctx, cwd, name)
@@ -202,20 +230,28 @@ local function load_skill_body(ctx, cwd, name)
         end
     end
     -- direct fs fallback over documented skill roots
-    local home = maki.uv.os_homedir()
+    local ok_home, home = pcall(maki.uv.os_homedir)
     for _, rel in ipairs(SKILL_DIRS_PROJECT) do
-        local body = read_skill_file(maki.fs.joinpath(cwd, rel), name)
+        local ok_dir, dir = pcall(maki.fs.joinpath, cwd, rel)
+        local body = ok_dir and read_skill_file(dir, name) or nil
         if body then
             return body, rel
         end
     end
-    for _, dir in ipairs({
-        maki.fs.joinpath(home, ".config", "maki", "skills"),
-        maki.fs.joinpath(home, ".agents", "skills"),
-    }) do
-        local body = read_skill_file(dir, name)
-        if body then
-            return body, dir
+    if ok_home and type(home) == "string" then
+        local ok_dirs, dirs = pcall(function()
+            return {
+                maki.fs.joinpath(home, ".config", "maki", "skills"),
+                maki.fs.joinpath(home, ".agents", "skills"),
+            }
+        end)
+        if ok_dirs and type(dirs) == "table" then
+            for _, dir in ipairs(dirs) do
+                local body = read_skill_file(dir, name)
+                if body then
+                    return body, dir
+                end
+            end
         end
     end
     return nil
@@ -272,12 +308,16 @@ end
 
 -- Build the full system prompt for one session.
 function M.system_prompt(ctx, spec, kind, invocation, cwd)
-    local base, err = maki.agent.system_prompt(ctx, {
+    require_maki()
+    local ok, base, serr = pcall(maki.agent.system_prompt, ctx, {
         prompt_id = (kind == "review") and "research" or "general",
         instructions = spec.omit_agents_md ~= true,
     })
+    if not ok then
+        return nil, tostring(base)
+    end
     if not base then
-        return nil, err
+        return nil, serr
     end
     local parts = { base }
     local skill_blocks = {}
@@ -318,9 +358,12 @@ local function resolve_model_spec(ctx, spec)
     if spec.model.spec then
         return spec.model.spec, nil
     end
-    local model, err = maki.agent.resolve_model(ctx, { tier = spec.model.tier })
+    local ok, model, merr = pcall(maki.agent.resolve_model, ctx, { tier = spec.model.tier })
+    if not ok then
+        return nil, tostring(model)
+    end
     if not model then
-        return nil, err
+        return nil, merr
     end
     return model.spec, nil
 end
@@ -344,7 +387,7 @@ function M.open_session(ctx, spec, kind, invocation, cwd, local_tools)
     end
 
     local function open(tool_defs)
-        return maki.agent.session(ctx, {
+        local ok, sess, oerr = pcall(maki.agent.session, ctx, {
             system = prompt,
             tools = tool_defs,
             local_tools = local_tools,
@@ -354,6 +397,10 @@ function M.open_session(ctx, spec, kind, invocation, cwd, local_tools)
             model_spec = model_spec,
             thinking = spec.thinking,
         })
+        if not ok then
+            return nil, tostring(sess)
+        end
+        return sess, oerr
     end
 
     local function permission_error(err)

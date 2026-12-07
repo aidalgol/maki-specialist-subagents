@@ -237,52 +237,94 @@ function M.find_claim_conflicts(active, claims, skip)
 end
 
 -- ---------------------------------------------------------------------------
--- maki-backed persistence (never called from the pure core)
+-- maki-backed plumbing
 -- ---------------------------------------------------------------------------
 
+-- The ledger's subtree under the host state dir:
+-- state_dir()/specialists/<hash(project cwd)>/. pcall'd: the host env and
+-- path helpers are fallible, and both callers (read and write) turn a
+-- failure into (nil, error) instead of a raise.
 local function state_root(project_cwd)
-    local base = maki.env.state_dir()
-    if not base then
-        return nil, "state_dir unavailable"
+    local ok, dir, err = pcall(function()
+        local base = maki.env.state_dir()
+        if not base then
+            return nil, "state_dir unavailable"
+        end
+        return maki.fs.joinpath(base, "specialists", fnv1a(project_cwd or "")), nil
+    end)
+    if not ok then
+        return nil, tostring(dir)
     end
-    local dir = maki.fs.joinpath(base, "specialists", fnv1a(project_cwd or ""))
-    return dir
+    if not dir then
+        return nil, err
+    end
+    return dir, nil
 end
 
--- fs_write choke point: every write goes through here and is confined to
--- state_dir()/specialists/<hash(project cwd)>/ledger.json.
+-- Read the persisted ledger. Returns (data, nil) when a readable ledger
+-- exists, (nil, nil) when none is persisted yet (the normal first-run
+-- case: no file, or an empty one), and (nil, error) when the ledger
+-- exists but cannot be read or decoded -- the caller records that instead
+-- of silently resetting the cache.
 local function load_persisted(project_cwd)
     local dir, err = state_root(project_cwd)
     if not dir then
         return nil, err
     end
-    local ok, text = pcall(function()
+    local ok_read, text, rerr = pcall(function()
         return maki.fs.read(maki.fs.joinpath(dir, "ledger.json"))
     end)
-    if not ok or not text or text == "" then
-        return nil
+    if not ok_read then
+        -- the read raised: a plain missing file is the first-run case,
+        -- anything else is a real error
+        local msg = tostring(text)
+        if msg:find("not found", 1, true) or msg:find("no such", 1, true) then
+            return nil, nil
+        end
+        return nil, msg
     end
-    local data = maki.json.decode(text, { luanil = { object = true, array = true } })
+    if not text or text == "" then
+        -- maki.fs.read reports a missing (or empty) file as (nil, err):
+        -- not-found is the first run, anything else is a real error
+        if rerr and not (tostring(rerr):find("not found", 1, true) or tostring(rerr):find("no such", 1, true)) then
+            return nil, tostring(rerr)
+        end
+        return nil, nil
+    end
+    local ok_decode, data, derr = pcall(maki.json.decode, text, { luanil = { object = true, array = true } })
+    if not ok_decode then
+        return nil, "corrupt ledger: " .. tostring(data)
+    end
+    if not data then
+        return nil, "corrupt ledger: " .. tostring(derr)
+    end
     if type(data) ~= "table" or type(data.entries) ~= "table" then
-        return nil
+        return nil, "corrupt ledger: unexpected shape"
     end
-    return data
+    return data, nil
 end
 
--- fs_write choke point: validates the subtree and uses atomic_write.
+-- fs_write choke point: every write goes through here and is confined to
+-- state_dir()/specialists/<hash(project cwd)>/ledger.json; the subtree is
+-- validated and the write is atomic.
 local function persist(state, project_cwd)
     local dir, err = state_root(project_cwd)
     if not dir then
         return nil, err
     end
-    if not dir:find(maki.fs.normalize(maki.env.state_dir()), 1, true) then
+    local ok_norm, base_norm = pcall(function()
+        return maki.fs.normalize(maki.env.state_dir())
+    end)
+    if not ok_norm or type(base_norm) ~= "string" or not dir:find(base_norm, 1, true) then
         return nil, "refusing to write outside the state dir"
     end
     local ok, mk_err = pcall(function()
         maki.fs.mkdir(dir, { parents = true })
     end)
     if not ok then
-        maki.log.debug("specialist-subagents: mkdir ignored: " .. tostring(mk_err))
+        pcall(function()
+            maki.log.debug("specialist-subagents: mkdir ignored: " .. tostring(mk_err))
+        end)
     end
     local entries = {}
     for _, key in ipairs(state.order) do
@@ -313,11 +355,24 @@ local function persist(state, project_cwd)
 end
 
 -- Build the runtime state for one project: fresh tables plus whatever the
--- persisted ledger holds. Called lazily by dispatch.
+-- persisted ledger holds. A real load error (unreadable or corrupt
+-- ledger) is recorded with a warning and the state starts empty -- never
+-- a silent reset, and never a raise (the ledger is a cache; reviews fail
+-- closed on discovery instead). Called lazily by dispatch.
 function M.load_state(project_cwd, cap)
     local state = M.new_state()
     state.cap = cap or state.cap
-    local data = load_persisted(project_cwd)
+    local data, err = load_persisted(project_cwd)
+    if not data and err then
+        pcall(function()
+            maki.log.warn(
+                "specialist-subagents: persisted ledger discarded for "
+                    .. tostring(project_cwd)
+                    .. " (starting empty): "
+                    .. tostring(err)
+            )
+        end)
+    end
     if data then
         for _, e in ipairs(data.entries or {}) do
             if type(e) == "table" and type(e.path) == "string" then

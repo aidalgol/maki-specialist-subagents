@@ -17,6 +17,10 @@ local Ledger = require("specialist_subagents.ledger")
 -- decoder emulates maki 0.7.0 semantics: JSON null decodes to a truthy
 -- sentinel (maki.NIL) unless the caller passes
 -- { luanil = { object = true, array = true } }.
+--
+-- The error-recording cases below use stub_load_state instead: it injects
+-- the read side (missing / unreadable / garbage ledger file) and captures
+-- maki.log.warn so a test can count what load_state reports.
 -- ---------------------------------------------------------------------------
 
 local NIL_SENTINEL = setmetatable({}, {
@@ -196,6 +200,50 @@ local function stub_maki(text)
         },
         json = { decode = stub_json_decode },
     }
+end
+
+-- maki stub for load_state's error-recording cases: the file is served by
+-- `read_fn` (the test injects the missing / unreadable / damaged ledger
+-- file), and maki.log.warn is captured so a test can assert on what
+-- load_state reports. json.decode keeps the documented (value, error)
+-- return convention: a parse failure yields nil plus the error (the host
+-- decoder reports bad JSON that way; it does not raise).
+local function stub_load_state(read_fn)
+    local warnings = {}
+    return {
+        env = {
+            state_dir = function()
+                return "/fake/state"
+            end,
+        },
+        fs = {
+            joinpath = function(...)
+                return table.concat({ ... }, "/")
+            end,
+            normalize = function(p)
+                return p
+            end,
+            read = read_fn,
+        },
+        json = {
+            decode = function(text, opts)
+                local ok, v = pcall(stub_json_decode, text, opts)
+                if not ok then
+                    return nil, tostring(v)
+                end
+                return v
+            end,
+        },
+        log = {
+            warn = function(msg)
+                warnings[#warnings + 1] = msg
+            end,
+            error = function() end,
+            debug = function() end,
+            info = function() end,
+        },
+    },
+        warnings
 end
 
 -- Minimal encoder for the persist-side round trip: enough for the flat
@@ -671,11 +719,100 @@ function TestLedger:test_load_state_decodes_persisted_nulls_to_nil()
 
     local hit = state.entries[Ledger.entry_key("lua-code-reviewer", "a.lua", "fp1")]
     lu.assertTrue(hit ~= nil, "entry with null verdict still loads")
-    lu.assertNil(hit.verdict, "null verdict must be nil, not maki.NIL")
-    lu.assertNil(hit.summary, "null summary must be nil, not maki.NIL")
-    lu.assertNil(hit.findings[2], "null findings element must be nil, not maki.NIL")
+    lu.assertTrue(hit.verdict == nil, "null verdict must be nil, not maki.NIL")
+    lu.assertTrue(hit.summary == nil, "null summary must be nil, not maki.NIL")
+    lu.assertTrue(hit.findings[2] == nil, "null findings element must be nil, not maki.NIL")
     lu.assertEquals(hit.findings[1], "hole")
     lu.assertEquals(hit.ts, 7)
+end
+
+-- load_state's error-recording contract: the state table always comes
+-- back, and only a real load error warns. A missing ledger file is the
+-- first-run case (a fresh install, no reviews recorded yet): it yields a
+-- fresh empty state without a warning.
+function TestLedger:test_load_state_first_run_missing_ledger_is_fresh_and_silent()
+    local stub, warnings = stub_load_state(function(path)
+        return nil, "not found: " .. path
+    end)
+    _G.maki = stub
+    local ok, state = pcall(Ledger.load_state, "/proj", 42)
+    _G.maki = nil
+    lu.assertTrue(ok, "load_state always returns: " .. tostring(state))
+    lu.assertEquals(type(state), "table")
+    lu.assertEquals(#state.order, 0, "a missing ledger loads as a fresh empty state")
+    lu.assertEquals(state.cap, 42, "the cap argument applies to the fresh state")
+    lu.assertEquals(#warnings, 0, "a missing ledger is the first run, not an error to warn about")
+end
+
+-- Regression: a damaged persisted ledger must be recorded, not silently
+-- reset. Before this fix, a corrupt ledger.json yielded a fresh state
+-- with no log trace, quietly erasing every recorded review.
+function TestLedger:test_load_state_corrupt_persisted_json_warns_once_and_resets()
+    local stub, warnings = stub_load_state(function(_)
+        return "{not json"
+    end)
+    _G.maki = stub
+    local ok, state = pcall(Ledger.load_state, "/proj", 500)
+    _G.maki = nil
+    lu.assertTrue(ok, "load_state always returns: " .. tostring(state))
+    lu.assertEquals(type(state), "table")
+    lu.assertEquals(#state.order, 0, "an undecodable ledger yields an empty state, not a raise")
+    lu.assertEquals(#warnings, 1, "exactly one warning records the damaged ledger")
+    lu.assertStrContains(warnings[1], "ledger")
+end
+
+-- Regression: an unreadable ledger file (a read error that is not
+-- not-found, e.g. a permissions failure) is a real load error, not the
+-- first-run case: recorded, once, and the fresh state still returned.
+function TestLedger:test_load_state_unreadable_ledger_warns_once_and_resets()
+    local stub, warnings = stub_load_state(function(path)
+        return nil, "permission denied: " .. path
+    end)
+    _G.maki = stub
+    local ok, state = pcall(Ledger.load_state, "/proj", 500)
+    _G.maki = nil
+    lu.assertTrue(ok, "load_state always returns: " .. tostring(state))
+    lu.assertEquals(type(state), "table")
+    lu.assertEquals(#state.order, 0, "an unreadable ledger yields an empty state, not a raise")
+    lu.assertEquals(#warnings, 1, "exactly one warning records the unreadable ledger")
+    lu.assertStrContains(warnings[1], "ledger")
+end
+
+-- Regression: valid JSON that is not a ledger shape (no "entries" table)
+-- is still a corrupt ledger. It decodes without error, but the wrong shape
+-- resets the state exactly like undecodable garbage -- recorded once,
+-- never silently treated as an empty-but-valid file.
+function TestLedger:test_load_state_valid_json_of_the_wrong_shape_warns_once_and_resets()
+    local stub, warnings = stub_load_state(function(_)
+        return '{"version":1}'
+    end)
+    _G.maki = stub
+    local ok, state = pcall(Ledger.load_state, "/proj", 500)
+    _G.maki = nil
+    lu.assertTrue(ok, "load_state always returns: " .. tostring(state))
+    lu.assertEquals(type(state), "table")
+    lu.assertEquals(#state.order, 0, "a wrong-shaped ledger yields an empty state, not a raise")
+    lu.assertEquals(#warnings, 1, "exactly one warning records the wrong-shaped ledger")
+    lu.assertStrContains(warnings[1], "ledger")
+end
+
+-- A host whose maki.fs.read raises the missing-file error (instead of
+-- reporting it as (nil, err)) must still be classified by the message,
+-- not the delivery: a raised "not found" is the normal fresh install,
+-- reading as an empty state with no warning, exactly like the returned
+-- form.
+function TestLedger:test_load_state_raised_not_found_read_is_the_silent_first_run()
+    local stub, warnings = stub_load_state(function(path)
+        error("not found: " .. path)
+    end)
+    _G.maki = stub
+    local ok, state = pcall(Ledger.load_state, "/proj", 42)
+    _G.maki = nil
+    lu.assertTrue(ok, "load_state always returns: " .. tostring(state))
+    lu.assertEquals(type(state), "table")
+    lu.assertEquals(#state.order, 0, "a raised not-found reads as a fresh empty state")
+    lu.assertEquals(state.cap, 42, "the cap argument applies to the fresh state")
+    lu.assertEquals(#warnings, 0, "a raised not-found is the first run, not an error to warn about")
 end
 
 function TestLedger:test_claims_overlap_prefixes_and_suffixes()

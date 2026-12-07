@@ -75,6 +75,29 @@ function TestGit:test_validate_relpath_traversal_dashes_backslashes()
     lu.assertEquals(Git.validate_relpath(42), nil)
 end
 
+-- Regression: file_diff's rejected-path half. The documented contract is
+-- (nil, error) when validate_relpath rejects the path -- "a fingerprint
+-- must never be computed from a diff that was not actually read". Before
+-- this fix, the code returned "", which callers (fingerprint_file hashed
+-- `diff or ""`) read as a genuinely-read empty diff, so a refused path
+-- fingerprinted as a clean one. Only the rejection half is under test
+-- here: the happy path runs the real `git diff` through run_git
+-- (maki.fn.jobstart), host plumbing a spec-side stub cannot emulate
+-- meaningfully, so these cases pin what the pure validate_relpath gate
+-- returns on refusal.
+function TestGit:test_file_diff_rejected_paths_return_error_not_empty_diff()
+    local cases = { "../escape", "-flag", "" }
+    for i, relpath in ipairs(cases) do
+        local diff, err = Git.file_diff("/tmp/repo", relpath)
+        lu.assertEquals(
+            diff,
+            nil,
+            "case " .. i .. " [" .. tostring(relpath) .. "]: a rejected path must not come back as a diff value"
+        )
+        lu.assertTrue(err ~= nil, "case " .. i .. ": a rejected path reports its error, not an empty diff")
+    end
+end
+
 function TestGit:test_compose_fingerprint_binds_base_path_and_payload()
     local base = Git.compose_fingerprint("oid", "a.lua", "p1")
     lu.assertEquals(base, Git.compose_fingerprint("oid", "a.lua", "p1"))

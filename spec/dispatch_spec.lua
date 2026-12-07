@@ -18,6 +18,32 @@ end
 local review_spec = { name = "scss-reviewer", type = "review" }
 local impl_spec = { name = "test-engineer", type = "implementation" }
 
+-- Clean plugin-lifetime state before and after every method: the dispatch
+-- tables (ledgers, iterations, claims, finished, running), the Registry's
+-- catalog cache, and the host global. The purge cases below run the whole
+-- per-target pipeline, which only ever sees a stub host, and a method that
+-- fails mid-assert must not leave residue -- or a stubbed `maki` -- behind
+-- for the methods that follow.
+local function reset_dispatch_state()
+    local Registry = require("specialist_subagents.registry")
+    Dispatch._state.ledgers = {}
+    Dispatch._state.iterations = {}
+    Dispatch._state.claims = {}
+    Dispatch._state.active = 0
+    Dispatch._state.finished = {}
+    Dispatch._state.running = {}
+    Registry._cache = nil
+    _G.maki = nil
+end
+
+function TestDispatch:setUp()
+    reset_dispatch_state()
+end
+
+function TestDispatch:tearDown()
+    reset_dispatch_state()
+end
+
 function TestDispatch:test_normalize_input_scalar_form_gets_defaults()
     local targets, err = Dispatch.normalize_input({ specialist = "r", brief = "do it" })
     lu.assertEquals(err, nil)
@@ -1413,6 +1439,575 @@ function TestDispatch:test_handle_action_message_send_failure_falls_back_to_task
         { session = "sess-ACT", task = "task-1" },
         { session = "sess-ACT", task = "task-2" },
     })
+end
+
+-- ---------------------------------------------------------------------------
+-- Purge-on-exception through the public entry point
+-- ---------------------------------------------------------------------------
+
+-- The fake project dir the purge cases run in; every stub below reports
+-- this as the cwd so dispatch keys its registries under one known name.
+local PURGE_CWD = "/fake/purge-cwd"
+
+-- Validate one inline specialist definition with spec.validate (the same
+-- normalization discovery applies) and seed the Registry's cache with it,
+-- so Registry.get resolves without any host discovery. Returns what
+-- spec.validate returns; the caller asserts the definition validated.
+local function seed_catalog(def)
+    local Registry = require("specialist_subagents.registry")
+    local Spec = require("specialist_subagents.spec")
+    local norm, verr = Spec.validate(def)
+    if norm then
+        Registry._cache = {
+            [PURGE_CWD] = {
+                at = math.huge, -- always fresher than the TTL: no wall clock
+                catalog = { [norm.name] = norm },
+                warnings = {},
+                errors = {},
+            },
+        }
+    end
+    return norm, verr
+end
+
+-- The maki host stub for a full Dispatch.handle run. What it emulates:
+-- fs.read fails not found (a missing ledger.json keeps Ledger.load_state
+-- on its silent first-run path, and no skill file exists to read), fs.glob
+-- matches nothing, plan.read reports a ready plan file (basis = "plan"
+-- needs no git), task.list is empty, and the agent surface returns the
+-- pieces session_builder builds prompts from, with call_tool answering
+-- nil (no skill tool). maki.async: the semaphore's permit is a no-op
+-- table, and gather runs its fns synchronously.
+--
+-- `tools_probe`, when given, runs inside maki.agent.tools, which
+-- open_session calls BEFORE building the system prompt -- by then the
+-- pipeline has already registered its bookkeeping (the claim row or the
+-- join entry, and the concurrency slot), so the probe observes that
+-- registration happened before the raise (see each case below).
+--
+-- maki.log.warn raises: the definition under test names a skill the stub
+-- cannot load, so session_builder's skill-not-found warn -- un-pcall'd,
+-- unlike dispatch's warn_log -- is the first un-pcall'd host call this
+-- stub path reaches, and the raise it produces is what these tests
+-- expect the fan-out to purge after.
+local function stub_purge_maki(tools_probe)
+    return {
+        uv = {
+            cwd = function()
+                return PURGE_CWD
+            end,
+            os_homedir = function()
+                return "/fake/home"
+            end,
+        },
+        env = {
+            state_dir = function()
+                return "/fake/state"
+            end,
+            config_dir = function()
+                return nil
+            end,
+        },
+        fs = {
+            joinpath = function(...)
+                return table.concat({ ... }, "/")
+            end,
+            normalize = function(p)
+                return p
+            end,
+            read = function(path)
+                return nil, "not found: " .. path
+            end,
+            glob = function(_, _)
+                return {}
+            end,
+        },
+        plan = {
+            read = function(_)
+                return { ready = true, content = "- the stub plan", path = "plan.md" }
+            end,
+        },
+        task = {
+            list = function()
+                return {}
+            end,
+        },
+        agent = {
+            tools = function(_, _)
+                if tools_probe then
+                    tools_probe()
+                end
+                return { { name = "read" }, { name = "grep" }, { name = "glob" }, { name = "bash" } }
+            end,
+            system_prompt = function(_, _)
+                return "stub base prompt"
+            end,
+            call_tool = function()
+                return nil
+            end,
+        },
+        log = {
+            warn = function()
+                error("stub boom")
+            end,
+            error = function() end,
+            debug = function() end,
+            info = function() end,
+        },
+        async = {
+            semaphore = function(_)
+                local permit = { release = function() end }
+                return {
+                    acquire = function()
+                        return permit
+                    end,
+                }
+            end,
+            gather = function(fns)
+                for _, fn in ipairs(fns) do
+                    fn()
+                end
+            end,
+            on_cancel = function() end,
+            sleep = function() end,
+        },
+    }
+end
+
+-- Contract (the fix these two cases drive): when a raise escapes the
+-- per-target pipeline AFTER the bookkeeping was registered, the fan-out
+-- purges it before reporting the failure -- the in-flight join entry
+-- popped, the task's claim row dropped, the concurrency slot released --
+-- and the target reports status "failed" with an error containing
+-- "pipeline error". Without the purge, a failed dispatch wedges the
+-- plugin: the leaked claim row keeps false-firing in later overlap
+-- checks, the leaked join entry makes the next identical review wait the
+-- bounded join out for nothing, and the leaked slot permanently burns
+-- the concurrency budget.
+--
+-- Case (a): the task target. register_claim has put the target's claims
+-- row on State.claims and the active slot is held when the raise fires;
+-- afterwards neither may remain: a leaked row keeps naming its owner in
+-- later overlap checks, and a leaked slot burns the concurrency budget
+-- for the rest of the plugin's run.
+function TestDispatch:test_purge_on_raise_drops_the_claim_row_and_releases_the_slot()
+    local norm, verr = seed_catalog({
+        name = "impl-dude",
+        type = "implementation",
+        description = "implements things",
+        review = { files = {} },
+        skills = { "no-such-skill" },
+    })
+    lu.assertTrue(norm ~= nil, "fixture definition validates: " .. tostring(verr))
+
+    local seen = {}
+    _G.maki = stub_purge_maki(function()
+        local owned = 0
+        for _, row in ipairs(Dispatch._state.claims) do
+            if row.owner == "impl-dude" then
+                owned = owned + 1
+            end
+        end
+        seen.claims_owned = owned
+        seen.active = Dispatch._state.active
+    end)
+    local ok, text = pcall(Dispatch.handle, {
+        session_id = function()
+            return "sess-purge"
+        end,
+    }, {
+        targets = {
+            {
+                specialist = "impl-dude",
+                brief = "write the failing tests",
+                kind = "task",
+                scope = { basis = "plan", files = {} },
+                claims = { "src/*.lua" },
+            },
+        },
+    }, { name = "main", chain = {} })
+    _G.maki = nil
+    lu.assertTrue(ok, "handle returns instead of raising: " .. tostring(text))
+    -- a failed status with a pipeline error for the one target
+    lu.assertStrContains(text, "impl-dude (task) -- failed")
+    lu.assertStrContains(text, "pipeline error")
+
+    lu.assertEquals(seen.claims_owned, 1, "the claim row was registered before the raise")
+    lu.assertEquals(seen.active, 1, "the concurrency slot was held when the pipeline raised")
+
+    local leaked = 0
+    for _, row in ipairs(Dispatch._state.claims) do
+        if row.owner == "impl-dude" then
+            leaked = leaked + 1
+        end
+    end
+    lu.assertEquals(leaked, 0, "the claim row is purged when the pipeline raises")
+    lu.assertEquals(Dispatch._state.active, 0, "the concurrency slot is released when the pipeline raises")
+end
+
+-- Case (b): the review target. set_in_flight has registered the join
+-- entry and the active slot is held when the same raise fires; afterwards
+-- the ledger's in_flight registry must be empty: a leaked, result-less
+-- entry makes the next identical review dispatch "join" onto it and burn
+-- the bounded join wait out for nothing.
+function TestDispatch:test_purge_on_raise_pops_the_in_flight_join_entry()
+    local Ledger = require("specialist_subagents.ledger")
+    local norm, verr = seed_catalog({
+        name = "rev-y",
+        type = "review",
+        description = "reviews changes",
+        review = { files = {} },
+        skills = { "no-such-skill" },
+    })
+    lu.assertTrue(norm ~= nil, "fixture definition validates: " .. tostring(verr))
+    -- the ledger for the fake cwd, seeded so the same table instance is
+    -- observable after the dispatch
+    local ledger_state = Ledger.new_state()
+    Dispatch._state.ledgers[PURGE_CWD] = ledger_state
+
+    local seen = {}
+    _G.maki = stub_purge_maki(function()
+        local n = 0
+        for _ in pairs(ledger_state.in_flight) do
+            n = n + 1
+        end
+        seen.in_flight = n
+        seen.active = Dispatch._state.active
+    end)
+    local ok, text = pcall(Dispatch.handle, {
+        session_id = function()
+            return "sess-purge"
+        end,
+    }, {
+        targets = {
+            {
+                specialist = "rev-y",
+                brief = "review the plan",
+                kind = "review",
+                scope = { basis = "plan", files = {} },
+            },
+        },
+    }, { name = "main", chain = {} })
+    _G.maki = nil
+    lu.assertTrue(ok, "handle returns instead of raising: " .. tostring(text))
+    -- a failed status with a pipeline error for the one target
+    lu.assertStrContains(text, "rev-y (review) -- failed")
+    lu.assertStrContains(text, "pipeline error")
+
+    lu.assertEquals(seen.in_flight, 1, "the join entry was registered before the raise")
+    lu.assertEquals(seen.active, 1, "the concurrency slot was held when the pipeline raised")
+
+    lu.assertEquals(next(ledger_state.in_flight), nil, "the join entry is purged when the pipeline raises")
+    lu.assertEquals(Dispatch._state.active, 0, "the concurrency slot is released when the pipeline raises")
+end
+
+-- ---------------------------------------------------------------------------
+-- Join and failed-discovery cases through the public entry point
+-- ---------------------------------------------------------------------------
+
+-- The fixed plan file the joined-review case reports. The join key is
+-- derived from the plan snapshot's fingerprint, so the plan content the
+-- stub returns and the string these tests hash must be this exact one.
+local JOIN_PLAN_CONTENT = "- the fixed stub plan for the join case"
+
+-- The maki stub for a joined-review Dispatch.handle run. Emulates the same
+-- host as stub_purge_maki with three differences the join contract needs:
+-- maki.log.warn is a no-op (the fixture specialist has no skills, so
+-- nothing warns anywhere on the joined path; a raising warn would purge
+-- an otherwise-green dispatch before the join result is reported), the
+-- agent surface opens a session that yields a fresh, distinguishable
+-- review (so a regression that skips the join reports a fresh run instead
+-- of failing on the stub), and maki.async.sleep calls `finish_in_flight`
+-- on its first invocation -- join_in_flight's only suspension point --
+-- emulating what the joiner waits for in the live host: the identical
+-- in-flight review's pipeline finishes while the joiner waits and stores
+-- its parsed result on the in-flight record the joiner is polling (the
+-- stub delivers that result in one step; the wait stays deterministic).
+local function stub_join_maki(finish_in_flight)
+    local fake_sess = {
+        prompt = function()
+            return { text = "SUMMARY: ok\nVERDICT: approve", input_tokens = 1, output_tokens = 1, duration_ms = 1 }
+        end,
+        close = function() end,
+    }
+    return {
+        uv = {
+            cwd = function()
+                return PURGE_CWD
+            end,
+            os_homedir = function()
+                return "/fake/home"
+            end,
+        },
+        env = {
+            state_dir = function()
+                return "/fake/state"
+            end,
+            config_dir = function()
+                return nil
+            end,
+        },
+        fs = {
+            joinpath = function(...)
+                return table.concat({ ... }, "/")
+            end,
+            normalize = function(p)
+                return p
+            end,
+            read = function(path)
+                return nil, "not found: " .. path
+            end,
+            glob = function(_, _)
+                return {}
+            end,
+        },
+        plan = {
+            read = function(_)
+                return { ready = true, content = JOIN_PLAN_CONTENT, path = "plan.md" }
+            end,
+        },
+        task = {
+            list = function()
+                return {}
+            end,
+        },
+        agent = {
+            tools = function(_, _)
+                return { { name = "read" }, { name = "grep" }, { name = "glob" } }
+            end,
+            system_prompt = function(_, _)
+                return "stub base prompt"
+            end,
+            session = function(_, _)
+                return fake_sess
+            end,
+            call_tool = function()
+                return nil
+            end,
+        },
+        log = {
+            warn = function() end,
+            error = function() end,
+            debug = function() end,
+            info = function() end,
+        },
+        async = {
+            semaphore = function(_)
+                local permit = { release = function() end }
+                return {
+                    acquire = function()
+                        return permit
+                    end,
+                }
+            end,
+            gather = function(fns)
+                for _, fn in ipairs(fns) do
+                    fn()
+                end
+            end,
+            on_cancel = function() end,
+            sleep = function()
+                if finish_in_flight then
+                    finish_in_flight()
+                    finish_in_flight = nil
+                end
+            end,
+        },
+    }
+end
+
+-- Regression (the fix this case pins): a review dispatch that finds an
+-- identical review already in flight joins it, and the joined result must
+-- reach the caller. The pipeline's joined path returns a detached copy of
+-- the in-flight result instead of filling in the per-target result table
+-- it was handed, so a wrapper around the pipeline that ignored the body's
+-- return value reported the target as "failed" and silently dropped the
+-- joined verdict -- a reviewer demonstrated exactly that. The seeded
+-- in-flight review is the identical review started slightly earlier: the
+-- join key is the one the pipeline computes for a plan snapshot (the plan
+-- content's fingerprint, hashed again as the one-element fingerprint
+-- set), so the dispatched target finds it and waits instead of opening a
+-- second session.
+function TestDispatch:test_handle_joined_in_flight_review_reaches_the_caller()
+    local Git = require("specialist_subagents.git")
+    local Ledger = require("specialist_subagents.ledger")
+    local norm, verr = seed_catalog({
+        name = "rev-join",
+        type = "review",
+        description = "reviews changes",
+        review = { files = {} },
+    })
+    lu.assertTrue(norm ~= nil, "fixture definition validates: " .. tostring(verr))
+
+    -- the result the first, identical review stored: a distinctive summary
+    -- so a regression that wrongly runs fresh cannot satisfy this case
+    local joined_result = {
+        specialist = norm.name,
+        kind = "review",
+        brief = "review the plan",
+        chain = {},
+        warnings = {},
+        scope_files = { "plan.md" },
+        claims = {},
+        status = "done",
+        verdict = "approve",
+        findings = {},
+        summary = "the identical in-flight review approved the plan",
+        tokens = { input = 2, output = 2 },
+        duration_ms = 1,
+    }
+
+    -- the ledger for the fake cwd, holding the identical review in flight:
+    -- same specialist, same single file, same fingerprint the pipeline
+    -- computes for the fixed plan snapshot
+    local per_file_fingerprint = Git.fnv1a(JOIN_PLAN_CONTENT)
+    local jkey = Ledger.join_key(norm.name, { "plan.md" }, Git.fnv1a(per_file_fingerprint))
+    local ledger_state = Ledger.new_state()
+    local in_flight_review = {
+        specialist = norm.name,
+        files = { "plan.md" },
+        fingerprint = per_file_fingerprint,
+    }
+    Ledger.in_flight_put(ledger_state, jkey, in_flight_review)
+    Dispatch._state.ledgers[PURGE_CWD] = ledger_state
+
+    _G.maki = stub_join_maki(function()
+        in_flight_review.result = joined_result
+    end)
+    local ok, text = pcall(Dispatch.handle, {
+        session_id = function()
+            return "sess-join"
+        end,
+    }, {
+        targets = {
+            {
+                specialist = norm.name,
+                brief = "review the plan",
+                kind = "review",
+                scope = { basis = "plan", files = {} },
+            },
+        },
+    }, { name = "main", chain = {} })
+    _G.maki = nil
+    lu.assertTrue(ok, "handle returns instead of raising: " .. tostring(text))
+    -- status "done" (a finished review shows its verdict) with the join
+    -- marker and the joined summary -- before the fix the never-filled
+    -- wrapper result surfaced here as "-- failed"
+    lu.assertStrContains(text, norm.name .. " (review) -- approve [JOINED IN-FLIGHT SESSION]")
+    lu.assertStrContains(text, "Summary: the identical in-flight review approved the plan")
+    lu.assertTrue(text:find("failed", 1, true) == nil, "the joined target reports the joined result, not 'failed'")
+end
+
+-- Negative case (the failed-discovery contract): a catalog whose
+-- discovery failed must fail closed everywhere it surfaces -- never look
+-- like a healthy catalog that happens to miss the name. Registry.get's
+-- contract returns the discovery errors in place of the spec (an unknown
+-- name in a healthy catalog is (nil, nil, warnings); discovery errors
+-- make it (nil, errors, warnings)), and Dispatch.handle refuses the
+-- whole dispatch with those errors before any agent call -- the model
+-- must see "broken specialist definitions", not "unknown specialist",
+-- which would invite re-dispatching a catalog that cannot be trusted.
+function TestDispatch:test_broken_catalog_fails_closed_through_registry_and_dispatch()
+    local Registry = require("specialist_subagents.registry")
+    Registry._cache = {
+        [PURGE_CWD] = {
+            at = math.huge, -- always fresher than the TTL: no wall clock
+            catalog = {},
+            warnings = { "w" },
+            errors = { "boom: bad definition" },
+        },
+    }
+
+    local spec, gerr, gwarnings = Registry.get(PURGE_CWD, "anything")
+    lu.assertTrue(spec == nil, "a catalog with discovery errors resolves no specialist")
+    lu.assertStrContains(gerr, "boom: bad definition", "the discovery error surfaces through Registry.get")
+    lu.assertEquals(gwarnings, { "w" }, "the catalog's warnings ride along with the error")
+
+    -- The maki stub for the pipeline half: handle touches no host API past
+    -- the project cwd before the discovery check refuses the dispatch, so
+    -- the stub emulates just uv.cwd; log.error records nothing for the
+    -- refusals the pcalled logging emits.
+    _G.maki = {
+        uv = {
+            cwd = function()
+                return PURGE_CWD
+            end,
+        },
+        log = {
+            error = function() end,
+            warn = function() end,
+            debug = function() end,
+            info = function() end,
+        },
+    }
+    local ok, text, is_err = pcall(Dispatch.handle, {
+        session_id = function()
+            return "sess-disc"
+        end,
+    }, {
+        targets = {
+            {
+                specialist = "rev-missing",
+                brief = "review the plan",
+                kind = "review",
+                scope = { basis = "plan", files = {} },
+            },
+        },
+    }, { name = "main", chain = {} })
+    _G.maki = nil
+    lu.assertTrue(ok, "handle returns instead of raising: " .. tostring(text))
+    lu.assertEquals(is_err, true, "a dispatch over a broken catalog is an error, not a soft refusal")
+    lu.assertStrContains(text, "boom: bad definition", "the discovery error text reaches the caller")
+    lu.assertTrue(
+        text:find("unknown specialist", 1, true) == nil,
+        "a broken definition must not read as an unknown specialist"
+    )
+end
+
+-- Negative case (the scan-classification contract): discovery scans a
+-- project and a global config root, and the two failure classes must not
+-- be confused. A missing root is the normal empty case (a fresh
+-- checkout, no per-project or global specialists yet): no error, no
+-- warning, no catalog entries. A scan that fails for any other reason --
+-- permissions, I/O -- is fatal: reported in `errors`, never downgraded
+-- to `warnings`, because a failed scan must not look like "no
+-- specialists found". The local maki stub emulates the path helpers as
+-- string operations and answers the one glob per root differently: the
+-- global config dir is missing (quiet) and the project root's scan is
+-- denied (fatal). Discovery scans the global root first, the project
+-- root second, so the one fatality names the project root.
+function TestDispatch:test_discover_classifies_missing_roots_quietly_and_scan_failures_as_fatal()
+    local Registry = require("specialist_subagents.registry")
+    _G.maki = {
+        env = {
+            config_dir = function()
+                return "/fake/maki-config"
+            end,
+        },
+        fs = {
+            joinpath = function(...)
+                return table.concat({ ... }, "/")
+            end,
+            normalize = function(p)
+                return p
+            end,
+            glob = function(_pattern, opts)
+                local root = (opts and opts.path) or ""
+                if root:find("/fake/maki-config", 1, true) then
+                    return nil, "not found: " .. root
+                end
+                return nil, "permission denied: " .. root
+            end,
+        },
+    }
+    local catalog, warnings, errors = Registry.discover("/proj")
+    _G.maki = nil
+    Registry._cache = nil
+    lu.assertEquals(#errors, 1, "only the denied scan is a discovery error; the missing root is not")
+    lu.assertStrContains(errors[1], "scan failed", "a failed scan is reported as an error, not a warning")
+    lu.assertStrContains(errors[1], "permission denied", "the real scan failure names its cause")
+    lu.assertEquals(#warnings, 0, "neither root classification warns; a failed scan is an error, not a warning")
+    lu.assertEquals(next(catalog), nil, "a discovery with a failed scan resolves no specialist")
 end
 
 return TestDispatch

@@ -32,6 +32,17 @@ local Spec = req("specialist_subagents.spec", "./spec")
 
 local CATALOG_TTL = 5 -- seconds
 
+-- Host presence: discovery is host-bound end to end (paths, fs, env), so
+-- every entry point asserts before touching the maki global.
+local function require_maki()
+    if type(maki) ~= "table" or type(maki.fs) ~= "table" then
+        error("specialist discovery requires the maki host", 2)
+    end
+end
+
+-- pcall(require) a definition module and classify the failure:
+-- "not_found" when the host reports a missing module (the caller then
+-- re-reads the file directly), else the error text verbatim.
 local function try_require(module_name)
     local ok, result = pcall(require, module_name)
     if ok then
@@ -73,22 +84,30 @@ local function load_module_file(path)
     return result, nil
 end
 
+-- The two specialist config roots for a project cwd: `.maki` in the
+-- project and the user's config dir globally. Each root carries `lua`
+-- (definition modules) and `bodies` (instruction files) paths. Returns
+-- (roots, nil), or (nil, error) when the host path helpers fail.
 function M.roots(cwd)
-    local project_cfg = maki.fs.joinpath(maki.fs.normalize(cwd), ".maki")
-    local global_cfg = maki.env.config_dir()
-    if not global_cfg then
-        global_cfg = maki.fs.joinpath(maki.uv.os_homedir(), ".config", "maki")
+    require_maki()
+    local ok, roots_or_err = pcall(function()
+        local project_cfg = maki.fs.joinpath(maki.fs.normalize(cwd), ".maki")
+        local global_cfg = maki.env.config_dir() or maki.fs.joinpath(maki.uv.os_homedir(), ".config", "maki")
+        return {
+            project = {
+                lua = maki.fs.joinpath(project_cfg, "lua", "specialists"),
+                bodies = maki.fs.joinpath(project_cfg, "specialists"),
+            },
+            global = {
+                lua = maki.fs.joinpath(global_cfg, "lua", "specialists"),
+                bodies = maki.fs.joinpath(global_cfg, "specialists"),
+            },
+        }
+    end)
+    if not ok or type(roots_or_err) ~= "table" then
+        return nil, "cannot resolve the specialist config roots: " .. tostring(roots_or_err)
     end
-    return {
-        project = {
-            lua = maki.fs.joinpath(project_cfg, "lua", "specialists"),
-            bodies = maki.fs.joinpath(project_cfg, "specialists"),
-        },
-        global = {
-            lua = maki.fs.joinpath(global_cfg, "lua", "specialists"),
-            bodies = maki.fs.joinpath(global_cfg, "specialists"),
-        },
-    }
+    return roots_or_err, nil
 end
 
 local function valid_stem(stem)
@@ -97,21 +116,33 @@ end
 
 -- Discover specialists for a project cwd. Returns (catalog, warnings, errors)
 -- where catalog maps name -> normalized spec with `.source` (root kind +
--- path). `errors` are fatal: the plugin refuses to load while any exist.
--- `warnings` stay non-fatal (definition warnings, duplicate names, scan
--- failures).
+-- path). `errors` are fatal: the plugin refuses to dispatch while any
+-- exist (invalid or unloadable definitions, and any scan failure other
+-- than a plainly missing directory). `warnings` stay non-fatal
+-- (definition warnings, duplicate names).
 function M.discover(cwd)
-    local roots = M.roots(cwd)
+    local roots, roots_err = M.roots(cwd)
+    if not roots then
+        -- fail closed: unresolved roots mean no specialist can be trusted
+        -- to load, so discovery reports a fatal error
+        return {}, {}, { tostring(roots_err) }
+    end
     local catalog = {}
     local warnings = {}
     local errors = {}
 
     local function scan(root_kind, root, module_prefix)
-        local files, err = maki.fs.glob("*.lua", { path = root, gitignore = false })
+        local ok_glob, files, gerr = pcall(maki.fs.glob, "*.lua", { path = root, gitignore = false })
+        if not ok_glob then
+            files, gerr = nil, files
+        end
         if not files then
-            if err and not err:find("not found", 1, true) and not err:find("no such", 1, true) then
-                warnings[#warnings + 1] = root_kind .. " specialists scan failed: " .. err
+            if gerr and (tostring(gerr):find("not found", 1, true) or tostring(gerr):find("no such", 1, true)) then
+                return -- missing dir: a normal, empty root
             end
+            -- fail closed: a scan that failed for any other reason must
+            -- not look like "no specialists found"
+            errors[#errors + 1] = root_kind .. " specialists scan failed: " .. tostring(gerr)
             return
         end
         table.sort(files)
@@ -173,14 +204,31 @@ function M.catalog(cwd, force_refresh)
     return cached.catalog, cached.warnings, cached.errors
 end
 
+-- One specialist's normalized spec from the cached catalog, together
+-- with the discovery diagnostics that produced it. Returns
+-- (spec, nil, warnings) on success, (nil, nil, warnings) when the
+-- catalog is healthy but the name is unknown, and (nil, errors,
+-- warnings) when discovery failed -- a broken definition must not look
+-- like an unknown name. `errors` is one joined error string, not a list.
 function M.get(cwd, name)
-    local catalog = M.catalog(cwd)
-    return catalog[name]
+    local catalog, warnings, errors = M.catalog(cwd)
+    if errors and #errors > 0 then
+        -- discovery failed: the name must not silently read as "unknown
+        -- specialist"
+        return nil, table.concat(errors, "\n  - "), warnings
+    end
+    return catalog[name], nil, warnings
 end
 
--- Instruction body: `instructions` file name, project dir then global dir.
+-- Read a specialist's instruction body file: `spec.instructions` (default
+-- "<name>.md") looked up in the project root first, then the global
+-- root. Returns (body, nil, path), or (nil, error) when neither root
+-- has the file.
 function M.read_body(cwd, spec)
-    local roots = M.roots(cwd)
+    local roots, roots_err = M.roots(cwd)
+    if not roots then
+        return nil, tostring(roots_err)
+    end
     local fname = spec.instructions or (spec.name .. ".md")
     for _, root in ipairs({ roots.project.bodies, roots.global.bodies }) do
         local path = maki.fs.joinpath(root, fname)

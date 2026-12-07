@@ -273,9 +273,13 @@ The suite itself:
   `spec/report_spec.lua`).
 - Specs stay deterministic and maki-independent: no sleeps, no network, no
   filesystem writes outside a temp dir; iteration-count tests use injected
-  clocks. Never reference the `maki` global from a spec. If a case needs
-  host behaviour, assert the pure contract instead and note the limitation
-  in a comment.
+  clocks. Specs never touch a real `maki` host. A case that needs a host
+  seam may define a minimal `maki` stub locally in the spec file, and must
+  restore the global afterwards (see the stub at the top of
+  `spec/ledger_spec.lua`). The stub's comment says what host behaviour it
+  emulates. Every other reference to the `maki` global stays out of specs.
+  Where host behaviour cannot be emulated by a stub, assert the pure
+  contract instead and note the limitation in a comment.
 - The security controls — `..` path rejection, leading-dash argv
   rejection, claim-overlap detection, unparsable-verdict handling — carry
   their negative cases. A control without its negative case is a bug.

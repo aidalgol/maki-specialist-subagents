@@ -164,24 +164,47 @@ function M.win_opts()
     }
 end
 
+-- Open the /specialists window: render into a fresh buffer, open the
+-- float, and poll for q/<Esc> to close. Rendering and window-open
+-- failures degrade to a logged error or an error line in the buffer,
+-- never a raise.
 function M.show()
-    local cwd = maki.uv.cwd()
+    local ok_cwd, cwd = pcall(maki.uv.cwd)
+    if not ok_cwd or type(cwd) ~= "string" then
+        pcall(function()
+            maki.log.error(
+                "specialist-subagents: /specialists cannot determine the project directory: " .. tostring(cwd)
+            )
+        end)
+        return
+    end
     local Dispatch = require("specialist_subagents.dispatch")
-    local buf = maki.ui.buf()
+    local ok_buf, buf = pcall(maki.ui.buf)
+    if not ok_buf or not buf then
+        pcall(function()
+            maki.log.error("specialist-subagents: /specialists could not create its buffer: " .. tostring(buf))
+        end)
+        return
+    end
     local ok, err = pcall(M.render, buf, cwd, Dispatch)
     if not ok then
         buf:line({ { "failed to render: " .. tostring(err), { bold = true } } })
     end
     local ok_win, win = pcall(maki.ui.open_win, buf, M.win_opts())
     if not ok_win then
-        maki.log.error("specialist-subagents: /specialists failed to open its window: " .. tostring(win))
+        pcall(function()
+            maki.log.error("specialist-subagents: /specialists failed to open its window: " .. tostring(win))
+        end)
         return
     end
     if win then
         maki.async.spawn(function()
             while true do
-                local ev = win:recv()
-                if not ev then
+                local ok_ev, ev = pcall(function()
+                    return win:recv()
+                end)
+                if not ok_ev or not ev then
+                    -- closed, or the window/channel is gone: stop polling
                     break
                 end
                 if ev.type == "key" and (ev.key == "q" or ev.key == "<Esc>") then

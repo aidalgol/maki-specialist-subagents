@@ -110,7 +110,7 @@ function M.install()
 
     local Dispatch = Compat.require("specialist_subagents.dispatch", "./dispatch")
 
-    maki.api.set_slot("agent.compact.before", function(prev, value, ctx)
+    local ok_slot, slot_err = pcall(maki.api.set_slot, "agent.compact.before", function(prev, value, ctx)
         if not Config.defer_compact then
             return prev(value, ctx)
         end
@@ -140,6 +140,13 @@ function M.install()
         end
         return prev(value, ctx)
     end)
+    if not ok_slot then
+        -- fail closed: without the layer, compaction proceeds untouched
+        pcall(function()
+            maki.log.warn("specialist-subagents: compact-defer install failed: " .. tostring(slot_err))
+        end)
+        return false
+    end
     installed = true
     return true
 end

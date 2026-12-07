@@ -299,14 +299,21 @@ function M.changed_files(cwd)
     return M.parse_porcelain(out)
 end
 
+-- The `git diff HEAD -- <relpath>` text for one file. Returns
+-- (diff, nil), or (nil, error) when the path is rejected or the diff
+-- call fails: a fingerprint must never be computed from a diff that was
+-- not actually read.
 function M.file_diff(cwd, relpath)
-    local rel = M.validate_relpath(relpath)
+    local rel, err = M.validate_relpath(relpath)
     if not rel then
-        return ""
+        return nil, err
     end
-    return M.run_git(cwd, { "diff", "HEAD", "--", rel }) or ""
+    return M.run_git(cwd, { "diff", "HEAD", "--", rel })
 end
 
+-- Content identity for one file: `git hash-object` when git is
+-- available, else FNV-1a over the file text; the string "unreadable"
+-- when the file can be neither hashed nor read.
 function M.content_hash(cwd, abspath)
     if maki.fn.executable("git") then
         local out, err = M.run_git(cwd, { "hash-object", "--", abspath })
@@ -314,15 +321,21 @@ function M.content_hash(cwd, abspath)
             return (out:gsub("%s+$", ""))
         end
     end
-    local text = maki.fs.read(abspath)
+    local text, rerr = maki.fs.read(abspath)
     if not text then
+        pcall(function()
+            maki.log.warn("specialist-subagents: content hash read failed: " .. tostring(rerr))
+        end)
         return "unreadable"
     end
     return M.fnv1a(text)
 end
 
 -- Fingerprint one changed file. `untracked` files and files in non-git dirs
--- hash content; tracked files hash their diff against HEAD.
+-- hash content; tracked files hash their diff against HEAD. A tracked file
+-- whose diff cannot be read falls back to content hashing rather than
+-- dropping out of the review scope: a dropped changed file would silently
+-- vanish from the coverage audit's UNCOVERED list.
 function M.fingerprint_file(cwd, relpath, base_oid, untracked)
     local abs, err, rel = M.sanitize_path(cwd, relpath)
     if not abs then
@@ -331,8 +344,21 @@ function M.fingerprint_file(cwd, relpath, base_oid, untracked)
     rel = rel or relpath
     local payload
     if base_oid and not untracked then
-        local diff = M.file_diff(cwd, rel)
-        payload = M.fnv1a(diff or "")
+        local diff, derr = M.file_diff(cwd, rel)
+        if diff then
+            payload = M.fnv1a(diff)
+        else
+            pcall(function()
+                maki.log.warn(
+                    "specialist-subagents: diff unavailable for "
+                        .. tostring(rel)
+                        .. " ("
+                        .. tostring(derr)
+                        .. "); hashing content instead"
+                )
+            end)
+            payload = M.content_hash(cwd, abs)
+        end
     else
         payload = M.content_hash(cwd, abs)
     end
@@ -344,25 +370,56 @@ end
 -- { base_oid, files = { { path, fingerprint, untracked } }, git = bool }.
 function M.changed_snapshot(cwd, files)
     local snap = { base_oid = nil, files = {}, git = false }
-    local is_git = M.is_git_repo(cwd)
-    snap.git = is_git
+    local is_git, repo_err = M.is_git_repo(cwd)
+    snap.git = is_git == true
+    if not is_git and repo_err and not tostring(repo_err):find("not a git repository", 1, true) then
+        -- a repo check that fails for a reason other than the plain
+        -- not-a-repo case degrades the whole snapshot to content hashing;
+        -- record why instead of degrading silently
+        pcall(function()
+            maki.log.warn("specialist-subagents: git repo check failed: " .. tostring(repo_err))
+        end)
+    end
     if is_git then
-        snap.base_oid = M.base_oid(cwd)
+        local oid, oerr = M.base_oid(cwd)
+        if not oid then
+            pcall(function()
+                maki.log.warn(
+                    "specialist-subagents: HEAD unavailable (" .. tostring(oerr) .. "); fingerprints use no base commit"
+                )
+            end)
+        end
+        snap.base_oid = oid
     end
     local changed = nil
     if is_git then
-        changed = M.changed_files(cwd)
-        if not changed then
+        local ch, cerr = M.changed_files(cwd)
+        if not ch then
+            pcall(function()
+                maki.log.warn(
+                    "specialist-subagents: git status failed ("
+                        .. tostring(cerr)
+                        .. "); falling back to content hashing"
+                )
+            end)
             snap.git = false
+        else
+            changed = ch
         end
     end
     local selected_set = nil
     if files and #files > 0 then
         selected_set = {}
         for _, raw in ipairs(files) do
-            local abs = M.sanitize_path(cwd, raw)
+            local abs, aerr = M.sanitize_path(cwd, raw)
             if abs then
                 selected_set[abs] = true
+            else
+                -- a rejected scope path silently dropping out of the
+                -- review set would hide a traversal attempt
+                pcall(function()
+                    maki.log.warn("specialist-subagents: scope path rejected: " .. tostring(aerr))
+                end)
             end
         end
     end
@@ -378,8 +435,18 @@ function M.changed_snapshot(cwd, files)
                 return a < b
             end)
         else
-            local globbed = maki.fs.glob("**/*", { path = cwd, gitignore = true, limit = 2000 })
-            candidates = globbed or {}
+            local ok_glob, globbed, gerr = pcall(maki.fs.glob, "**/*", { path = cwd, gitignore = true, limit = 2000 })
+            local err_text = ok_glob and gerr or globbed
+            if not ok_glob then
+                globbed = nil
+            end
+            if not globbed then
+                pcall(function()
+                    maki.log.warn("specialist-subagents: file glob failed: " .. tostring(err_text))
+                end)
+                globbed = {}
+            end
+            candidates = globbed
             table.sort(candidates, function(a, b)
                 return a < b
             end)
@@ -394,14 +461,19 @@ function M.changed_snapshot(cwd, files)
         end
         local abs = path
         if not abs:find("^/") then
-            abs = maki.fs.normalize(maki.fs.joinpath(cwd, path))
+            local ok_abs, joined = pcall(function()
+                return maki.fs.normalize(maki.fs.joinpath(cwd, path))
+            end)
+            abs = ok_abs and type(joined) == "string" and joined or path
         end
         if not selected_set or selected_set[abs] then
             local fp, ferr, rel = M.fingerprint_file(cwd, path, snap.base_oid, untracked and true or false)
             if fp then
                 snap.files[#snap.files + 1] = { path = rel or path, fingerprint = fp, untracked = untracked }
             elseif ferr then
-                maki.log.warn("specialist-subagents: fingerprint failed for " .. tostring(path) .. ": " .. ferr)
+                pcall(function()
+                    maki.log.warn("specialist-subagents: fingerprint failed for " .. tostring(path) .. ": " .. ferr)
+                end)
             end
         end
     end

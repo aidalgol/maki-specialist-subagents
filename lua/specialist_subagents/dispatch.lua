@@ -212,9 +212,9 @@ end
 -- spawned run, starting from the number of targets this pass refused, so a
 -- target is never counted twice.
 function M.validate_background_target(cwd, target, invoker, peek)
-    local spec = Registry.get(cwd, target.specialist)
+    local spec, gerr = Registry.get(cwd, target.specialist)
     if not spec then
-        return "unknown specialist: " .. target.specialist
+        return gerr or ("unknown specialist: " .. target.specialist)
     end
     local _, perr = M.check_policy(target, spec, invoker)
     if perr then
@@ -535,7 +535,12 @@ local function files_snapshot(cwd, scope)
                 local rel = Git.validate_relpath(raw)
                 local abs = raw
                 if rel and not abs:find("^/") then
-                    abs = maki.fs.normalize(maki.fs.joinpath(cwd, raw))
+                    local ok_norm, joined = pcall(function()
+                        return maki.fs.normalize(maki.fs.joinpath(cwd, raw))
+                    end)
+                    if ok_norm and type(joined) == "string" then
+                        abs = joined
+                    end
                 end
                 local in_root = rel and M._review_path_in_root(cwd, abs)
                 if not rel or not in_root then
@@ -615,10 +620,25 @@ local function changed_snapshot(cwd, scope)
     for _, f in ipairs(snap.files) do
         local diff
         if snap.git and snap.base_oid and not f.untracked then
-            diff = Git.file_diff(cwd, f.path)
+            local d, derr = Git.file_diff(cwd, f.path)
+            if not d then
+                -- the review set was already fixed by the snapshot; a diff
+                -- that failed to read must not silently fingerprint as
+                -- empty, so record it and continue with an empty section
+                warn_log("file diff failed for " .. tostring(f.path) .. ": " .. tostring(derr))
+                diff = ""
+            else
+                diff = d
+            end
         else
-            local abs = maki.fs.normalize(maki.fs.joinpath(cwd, f.path))
-            local content = maki.fs.read(abs)
+            local ok_path, abs = pcall(function()
+                return maki.fs.normalize(maki.fs.joinpath(cwd, f.path))
+            end)
+            local content
+            if ok_path and type(abs) == "string" then
+                local ok_read, text = pcall(maki.fs.read, abs)
+                content = ok_read and text or nil
+            end
             diff = content and content:sub(1, 8000) or "(unreadable)"
         end
         diff = diff or ""
@@ -900,24 +920,24 @@ local function nested_allowed_targets(cwd, spec)
     return allowed
 end
 
-local function run_target(ctx, target, invoker, call)
+-- The per-target pipeline: resolve spec -> policy -> budgets -> snapshot
+-- -> review dedup/join -> claims -> open session -> prompt -> record.
+-- Fills in and returns the caller-owned `result` table as it goes; policy
+-- refusals set status "refused" with an error, transport failures set
+-- "failed" or "cancelled". One exception: a joined in-flight review
+-- returns a detached copy of the joined result instead. Raises propagate
+-- to run_target, which owns the result table and can therefore purge
+-- whatever bookkeeping the body registered before dying.
+local function run_target_body(ctx, target, invoker, call, result)
     local cwd = call.cwd
-    local result = {
-        specialist = target.specialist,
-        kind = target.kind,
-        brief = target.brief,
-        chain = invoker.chain,
-        warnings = {},
-        scope_files = {},
-        claims = target.claims,
-        status = "failed",
-    }
-
-    local spec = Registry.get(cwd, target.specialist)
+    local spec, gerr, gwarnings = Registry.get(cwd, target.specialist)
     if not spec then
         result.status = "refused"
-        result.error = "unknown specialist: " .. target.specialist
+        result.error = gerr or ("unknown specialist: " .. target.specialist)
         return result
+    end
+    for _, w in ipairs(gwarnings or {}) do
+        result.warnings[#result.warnings + 1] = w
     end
     result.kind = target.kind or (spec.type == "review" and "review" or "task")
 
@@ -1078,8 +1098,10 @@ local function run_target(ctx, target, invoker, call)
         end)
     end
 
-    -- hold the concurrency slot across open + prompt; released on every path
+    -- hold the concurrency slot across open + prompt; released on every
+    -- path, a raise included (_slot_held tells run_target's purge)
     State.active = State.active + 1
+    result._slot_held = true
     -- Snapshot the chat's subagent tasks before opening, so the new session
     -- can be attributed for the permission relay. Exact when differently named
     -- specialists open concurrently; two sessions with the SAME name + kind
@@ -1090,6 +1112,7 @@ local function run_target(ctx, target, invoker, call)
     local sess, oerr = SB.open_session(ctx, spec, kind, invocation, cwd, local_tools)
     if not sess then
         State.active = math.max(0, State.active - 1)
+        result._slot_held = nil
         result.status = "failed"
         result.error = "session open failed: " .. tostring(oerr)
         if result._join_key then
@@ -1149,6 +1172,7 @@ local function run_target(ctx, target, invoker, call)
         end)
         Permissions.untrack(session_key)
         State.active = math.max(0, State.active - 1)
+        result._slot_held = nil
     end
 
     if result._claim_registered then
@@ -1210,10 +1234,50 @@ local function run_target(ctx, target, invoker, call)
     return result
 end
 
+-- Contain a pipeline raise: whatever bookkeeping the body registered
+-- before dying (concurrency slot, in-flight join entry, claim row) is
+-- purged, so joiners are not wedged until MAX_JOIN_WAIT_MS and the claim
+-- row cannot outlive the dispatch. The error then propagates to the
+-- fan-out's pcall, which reports the target as a pipeline failure.
+local function run_target(ctx, target, invoker, call)
+    local result = {
+        specialist = target.specialist,
+        kind = target.kind,
+        brief = target.brief,
+        chain = invoker.chain,
+        warnings = {},
+        scope_files = {},
+        claims = target.claims,
+        status = "failed",
+    }
+    local ok, body_result = pcall(run_target_body, ctx, target, invoker, call, result)
+    if not ok then
+        if result._slot_held then
+            result._slot_held = nil
+            State.active = math.max(0, State.active - 1)
+        end
+        if result._join_key then
+            Ledger.in_flight_pop(ledger_for(call.cwd), result._join_key)
+        end
+        if result._claim_registered then
+            drop_claim(result._claim_row)
+            result._claim_registered = nil
+        end
+        error(body_result, 0)
+    end
+    -- The joined-review path returns a detached copy of the in-flight
+    -- result instead of filling `result` in; prefer whatever the body
+    -- returned.
+    return body_result or result
+end
+
 -- ---------------------------------------------------------------------------
 -- Coverage audit (review-kind reports)
 -- ---------------------------------------------------------------------------
 
+-- Which changed paths have review coverage after a fan-out, and which
+-- are UNCOVERED (with a suggested reviewer from the catalog's
+-- review.files hints). Returns (coverage rows, uncovered rows).
 local function coverage_audit(cwd, snap, results)
     -- One path can be covered by several specialists in a single fan-out;
     -- collect them per path instead of last-writer-wins. Iterating in reverse
@@ -1648,14 +1712,19 @@ function M.handle(ctx, input, invoker)
         return "error: " .. err, true
     end
 
-    local cwd = maki.uv.cwd()
+    local ok_cwd, cwd = pcall(maki.uv.cwd)
+    if not ok_cwd or type(cwd) ~= "string" then
+        return "error: cannot determine the project directory: " .. tostring(cwd), true
+    end
     -- Unreachable while the load-time check runs first; defense in depth
     -- against any future rescan path.
     local _, _, discovery_errors = Registry.catalog(cwd)
     if #discovery_errors > 0 then
-        maki.log.error(
-            "specialist-subagents: broken specialist definitions:\n  - " .. table.concat(discovery_errors, "\n  - ")
-        )
+        pcall(function()
+            maki.log.error(
+                "specialist-subagents: broken specialist definitions:\n  - " .. table.concat(discovery_errors, "\n  - ")
+            )
+        end)
         return "error: broken specialist definitions:\n  - " .. table.concat(discovery_errors, "\n  - "), true
     end
 
@@ -1687,7 +1756,12 @@ function M.handle(ctx, input, invoker)
     -- call (observed live: async.run: task failed x3 at +59.9s). gather runs
     -- the fns as children of this call (cancelled with it, no time cap); the
     -- semaphore keeps the concurrency bound.
-    local sem = maki.async.semaphore(Config.max_active)
+    local ok_sem, sem_or_err = pcall(maki.async.semaphore, Config.max_active)
+    if not ok_sem then
+        M.running_pop(disp_id)
+        return "error: cannot start the dispatch fan-out: " .. tostring(sem_or_err), true
+    end
+    local sem = sem_or_err
     local fns = {}
     for i, target in ipairs(targets) do
         fns[#fns + 1] = function()
@@ -1708,10 +1782,21 @@ function M.handle(ctx, input, invoker)
             results[i] = res
         end
     end
-    maki.async.gather(fns)
+    local ok_gather, gather_err = pcall(maki.async.gather, fns)
+    if not ok_gather then
+        -- the fan-out machinery itself failed; each worker's pcall already
+        -- contained its target's bookkeeping. Drop the registry entry so
+        -- action = "status" does not list a dead dispatch.
+        M.running_pop(disp_id)
+        return "error: dispatch fan-out failed: " .. tostring(gather_err), true
+    end
 
-    local text = aggregate_text(cwd, targets, results)
+    local ok_agg, text_or_err = pcall(aggregate_text, cwd, targets, results)
     M.running_pop(disp_id)
+    if not ok_agg then
+        return "error: " .. tostring(text_or_err), true
+    end
+    local text = text_or_err
 
     local any_done = false
     for i in ipairs(targets) do
@@ -1727,8 +1812,16 @@ end
 -- specialist_reviews: read-only coverage query over the ledger
 -- ---------------------------------------------------------------------------
 
+-- The specialist_reviews tool handler: per-file ledger coverage for the
+-- changed/plan/files basis, one row per (path, specialist) newest first,
+-- ending with a fresh-coverage count (a verdict counts as fresh only
+-- when its recorded context and fingerprint still match). Returns
+-- (text, is_error).
 function M.reviews_lookup(ctx, input)
-    local cwd = maki.uv.cwd()
+    local ok_cwd, cwd = pcall(maki.uv.cwd)
+    if not ok_cwd or type(cwd) ~= "string" then
+        return "error: cannot determine the project directory: " .. tostring(cwd), true
+    end
     local state = ledger_for(cwd)
     local basis = input.basis or "changed"
     local rows = {}

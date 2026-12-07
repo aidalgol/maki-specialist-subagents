@@ -46,21 +46,42 @@ end
 -- re-run discovery on every use and refuse to dispatch on errors.
 do
     local function eager_check()
-        local _, _, discovery_errors = Registry.catalog(maki.uv.cwd())
+        local ok_cwd, cwd_or_err = pcall(maki.uv.cwd)
+        if not ok_cwd or type(cwd_or_err) ~= "string" then
+            pcall(function()
+                maki.log.error(
+                    "specialist-subagents: cannot determine the project directory for the discovery check: "
+                        .. tostring(cwd_or_err)
+                )
+            end)
+            return
+        end
+        local _, _, discovery_errors = Registry.catalog(cwd_or_err)
         if #discovery_errors > 0 then
-            maki.log.error(
-                "specialist-subagents: broken specialist definitions:\n  - " .. table.concat(discovery_errors, "\n  - ")
-            )
+            pcall(function()
+                maki.log.error(
+                    "specialist-subagents: broken specialist definitions:\n  - "
+                        .. table.concat(discovery_errors, "\n  - ")
+                )
+            end)
         end
     end
-    if type(maki) == "table" and type(maki.defer_fn) == "function" then
-        maki.defer_fn(eager_check, 0)
-    else
+    -- Host presence: the entry file only ever loads under maki (vendored
+    -- init.lua merge or pack install), so a missing host is a hard,
+    -- clearly-named load failure, not a silent no-op discovery.
+    if type(maki) ~= "table" then
+        error("specialist-subagents requires the maki host: no `maki` global at load", 0)
+    end
+    -- Contain a raise so a broken check degrades to a logged error
+    -- instead of escaping into the host's deferred-task machinery.
+    maki.defer_fn(function()
         local ok, err = pcall(eager_check)
         if not ok then
-            error("specialist-subagents: discovery check failed: " .. tostring(err), 0)
+            pcall(function()
+                maki.log.error("specialist-subagents: eager discovery check failed: " .. tostring(err))
+            end)
         end
-    end
+    end, 0)
 end
 
 local DELEGATE_SCHEMA = {
@@ -168,7 +189,11 @@ Prefer one `targets` call over several sequential ones when several independent 
         if type(input) == "table" and input.background == true then
             names[#names + 1] = "background"
         end
-        local buf = maki.ui.buf()
+        local ok_buf, buf = pcall(maki.ui.buf)
+        if not ok_buf or not buf then
+            -- no buffer, no header line: the tool call itself proceeds
+            return nil
+        end
         buf:line({ { "delegate ", "tool" }, { table.concat(names, ", "), "dim" } })
         return buf
     end,
@@ -199,7 +224,10 @@ maki.api.register_tool({
     audiences = { "main", "general_sub" },
     kind = "search",
     header = function(input)
-        local buf = maki.ui.buf()
+        local ok_buf, buf = pcall(maki.ui.buf)
+        if not ok_buf or not buf then
+            return nil
+        end
         buf:line({ { "specialist_reviews", "tool" } })
         return buf
     end,
