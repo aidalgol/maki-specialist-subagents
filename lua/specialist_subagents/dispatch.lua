@@ -56,6 +56,10 @@ local function now()
     return os.time()
 end
 
+-- ---------------------------------------------------------------------------
+-- maki-backed plumbing
+-- ---------------------------------------------------------------------------
+
 local function warn_log(msg)
     pcall(function()
         maki.log.warn("specialist-subagents: " .. msg)
@@ -727,31 +731,6 @@ local function set_in_flight(state, key, spec, files, fingerprint)
     return rec
 end
 
--- Wait for an identical in-flight review to finish. Returns (result, joined)
--- or (nil, false) when the in-flight entry disappeared without a result.
--- Bounded: a wedged entry must not deadlock siblings.
-local MAX_JOIN_WAIT_MS = 150000
-local function join_in_flight(state, key)
-    local waited = 0
-    while waited < MAX_JOIN_WAIT_MS do
-        local rec = Ledger.in_flight_get(state, key)
-        if rec and rec.result then
-            return rec.result, true
-        end
-        if not rec then
-            -- purged: check the recent-finished handoff, else give up
-            local fin = State.finished[key]
-            if fin and now() - fin.at <= 120 then
-                return fin.result, true
-            end
-            return nil, false
-        end
-        maki.async.sleep(250)
-        waited = waited + 250
-    end
-    return nil, false
-end
-
 -- Recent-finished handoff for waiters that missed the in-flight window.
 -- Lives on the plugin-lifetime State, never on the per-project ledger state
 -- (which has no finished table).
@@ -775,6 +754,38 @@ end
 -- ---------------------------------------------------------------------------
 -- Per-target pipeline
 -- ---------------------------------------------------------------------------
+
+-- Wait for an identical in-flight review to finish. Host-side half of the
+-- join: the polling loop sleeps through maki.async, so it lives below the
+-- plumbing line, next to its only caller (run_target_body). Returns
+-- (result, joined) or (nil, false) when the in-flight entry disappeared
+-- without a result. Bounded: a wedged entry must not deadlock siblings.
+local MAX_JOIN_WAIT_MS = 150000
+local function join_in_flight(state, key)
+    local waited = 0
+    while waited < MAX_JOIN_WAIT_MS do
+        local rec = Ledger.in_flight_get(state, key)
+        if rec and rec.result then
+            return rec.result, true
+        end
+        if not rec then
+            -- purged: check the recent-finished handoff, else give up
+            local fin = State.finished[key]
+            if fin and now() - fin.at <= 120 then
+                return fin.result, true
+            end
+            return nil, false
+        end
+        local ok_sleep = pcall(maki.async.sleep, 250)
+        if not ok_sleep then
+            -- the host refused the wait (shutdown): give up rather than
+            -- spin hot on the in-flight entry
+            return nil, false
+        end
+        waited = waited + 250
+    end
+    return nil, false
+end
 
 -- Record the session's review outcome for every scoped file under the
 -- session's review context. The reviewer sees the full scope (file list plus

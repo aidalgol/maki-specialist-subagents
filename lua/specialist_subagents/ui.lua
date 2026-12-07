@@ -23,6 +23,15 @@ local function fmt_age(secs)
     return string.format("%.1fh", secs / 3600)
 end
 
+-- ---------------------------------------------------------------------------
+-- maki-backed plumbing
+-- ---------------------------------------------------------------------------
+
+-- Draw the /specialists view into `buf`: the discovered catalog (name,
+-- type, description, source root, review files, delegation, skills), the
+-- live in-flight dispatches, the most recent ledger entries, then any
+-- discovery warnings and errors. `dispatch_state` is the dispatch module,
+-- read through its `_state` bookkeeping table.
 function M.render(buf, cwd, dispatch_state)
     local Registry = require("specialist_subagents.registry")
     local catalog, warnings, errors = Registry.catalog(cwd)

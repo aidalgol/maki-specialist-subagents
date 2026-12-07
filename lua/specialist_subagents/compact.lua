@@ -89,6 +89,10 @@ function M.defer_decision(reason, running_count, dispatch_ids)
     )
 end
 
+-- ---------------------------------------------------------------------------
+-- maki-backed plumbing
+-- ---------------------------------------------------------------------------
+
 -- Install the layer. Idempotent; a no-op without the maki host or when
 -- defer_compact is disabled at install time (the layer also re-checks the
 -- config on every call, so disabling after install still passes through).

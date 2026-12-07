@@ -133,18 +133,6 @@ function M.validate_relpath(raw)
     return rel, nil
 end
 
--- Normalize a model-supplied path against the project root and reject
--- traversal. Returns (absolute path, error, project-relative path).
-function M.sanitize_path(project_root, raw)
-    local rel, err = M.validate_relpath(raw)
-    if not rel then
-        return nil, err
-    end
-    local root = maki.fs.normalize(project_root)
-    local abs = maki.fs.normalize(maki.fs.joinpath(root, rel))
-    return abs, nil, rel
-end
-
 -- Fingerprint = hash(base commit ++ path ++ diff-or-content hash).
 function M.compose_fingerprint(base_oid, relpath, payload_hash)
     return M.fnv1a((base_oid or "no-head") .. "\0" .. relpath .. "\0" .. payload_hash)
@@ -220,6 +208,18 @@ end
 -- ---------------------------------------------------------------------------
 -- maki-backed plumbing
 -- ---------------------------------------------------------------------------
+
+-- Normalize a model-supplied path against the project root and reject
+-- traversal. Returns (absolute path, error, project-relative path).
+function M.sanitize_path(project_root, raw)
+    local rel, err = M.validate_relpath(raw)
+    if not rel then
+        return nil, err
+    end
+    local root = maki.fs.normalize(project_root)
+    local abs = maki.fs.normalize(maki.fs.joinpath(root, rel))
+    return abs, nil, rel
+end
 
 local GIT_SUBCOMMANDS = {
     status = true,

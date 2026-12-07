@@ -254,6 +254,10 @@ function M.tracked_count()
     return n
 end
 
+-- ---------------------------------------------------------------------------
+-- maki-backed plumbing
+-- ---------------------------------------------------------------------------
+
 -- Ids of the subagent tasks currently listed for the focused session
 -- (empty when maki.task.list is unavailable, e.g. under `maki -p`).
 --

@@ -47,6 +47,14 @@ local function try_require(module_name)
     return nil, msg
 end
 
+-- ---------------------------------------------------------------------------
+-- maki-backed plumbing
+-- ---------------------------------------------------------------------------
+
+-- Load a definition file without require: read it with maki.fs.read,
+-- compile it with loadstring, and run it. Returns (result, nil), or
+-- (nil, error) when the file is unreadable, syntactically invalid, or
+-- raises while running.
 local function load_module_file(path)
     local ok, text = pcall(function()
         return maki.fs.read(path)
