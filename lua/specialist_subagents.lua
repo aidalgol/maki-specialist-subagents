@@ -21,11 +21,15 @@ local Config = require("specialist_subagents.config")
 local Dispatch = require("specialist_subagents.dispatch")
 local Permissions = require("specialist_subagents.permissions")
 local Registry = require("specialist_subagents.registry")
-local Report = require("specialist_subagents.report")
 local UI = require("specialist_subagents.ui")
 
 local M = {}
 
+-- Configure the plugin and (re-)install its slot layers. `opts` is a table
+-- of config overrides merged by config.setup's rules; nil keeps the
+-- defaults. Idempotent: calling it again after enabling permission_relay
+-- re-installs the permission layer (the compact-defer layer installs at
+-- load time only). Returns the module table.
 function M.setup(opts)
     Config.setup(opts)
     -- Idempotent; also re-run so enabling the relay in setup (after this file

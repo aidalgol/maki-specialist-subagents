@@ -83,12 +83,12 @@ function M.render(buf, cwd, dispatch_state)
     if live == 0 then
         buf:line({ { "  none", { dim = true } } })
     else
-        for key, rec in pairs(st.in_flight or {}) do
+        for _, rec in pairs(st.in_flight or {}) do
             buf:line({
                 {
                     string.format(
                         "  %s since %ds",
-                        tostring(rec.specialist or key),
+                        tostring(rec.specialist or "?"),
                         os.time() - (rec.started_at or os.time())
                     ),
                     { dim = true },

@@ -97,7 +97,11 @@ local function normalize_scope(scope)
     return { files = files, basis = basis }
 end
 
-local function normalize_target(raw, defaults_from)
+-- Validate and normalize one raw target table into the pipeline's shape
+-- (specialist, brief, validated kind, normalized scope, string-only
+-- claims, force_review flag). Returns (target, nil), or (nil, error);
+-- the kind defaults from the spec's type later, in the pipeline.
+local function normalize_target(raw)
     if type(raw) ~= "table" or type(raw.specialist) ~= "string" then
         return nil, "each target needs a specialist name"
     end
@@ -121,12 +125,14 @@ local function normalize_target(raw, defaults_from)
             return c
         end)(),
         force_review = raw.force_review == true,
-        _defaults_from = defaults_from,
     },
         nil
 end
 
--- Accepts the scalar form and the `targets` list form.
+-- Normalize delegate input into the ordered target list the pipeline
+-- runs. Accepts the scalar form (one target) and the `targets` list
+-- form (non-empty). Returns (targets, nil), or (nil, error) naming the
+-- first invalid target's list index.
 function M.normalize_input(input)
     if type(input) ~= "table" then
         return nil, "delegate input must be a table"
@@ -302,16 +308,16 @@ function M.running_mark(id, idx, status)
     end
     row.status = status
     row.sess = nil
-    if entry then
-        for _, t in ipairs(entry.targets) do
-            if t.status == "running" then
-                return
-            end
+    for _, t in ipairs(entry.targets) do
+        if t.status == "running" then
+            return
         end
-        State.running[id] = nil
     end
+    State.running[id] = nil
 end
 
+-- Drop a dispatch's registry entry entirely (completion, cancellation,
+-- failed spawn or fan-out). Idempotent.
 function M.running_pop(id)
     State.running[id] = nil
 end
@@ -814,7 +820,7 @@ local function apply_partial_cache(result, files, cached_entries)
         string.format("%d of %d file(s) returned cached verdicts (%s)", #cached_entries, #files, cv)
 end
 
-local function Spec_cap(spec)
+local function spec_cap(spec)
     return spec.max_iterations or Config.iteration_cap
 end
 
@@ -931,7 +937,7 @@ local function run_target(ctx, target, invoker, call)
     if kind == "review" then
         local it_key = Ledger.iteration_key(invoker.name, spec.name, target.scope.files)
         local count = Ledger.count_iterations(State.iterations, it_key, now(), Config.iteration_ttl)
-        local cap = Spec_cap(spec)
+        local cap = spec_cap(spec)
         if count >= cap then
             result.status = "refused"
             result.error = string.format(

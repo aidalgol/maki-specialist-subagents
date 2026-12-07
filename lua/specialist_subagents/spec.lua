@@ -202,7 +202,6 @@ function M.validate(def)
                 def.name
             )
         end
-        norm.delegate = nil
     else
         local delegate = { reviews = false }
         if def.delegate ~= nil then
