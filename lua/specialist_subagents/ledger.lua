@@ -6,20 +6,23 @@
 -- content AND review-time scope context, join keys, and fix<->re-review
 -- iteration bookkeeping.
 --
--- The pure core (everything above the maki section) is unit-tested without
--- the host. Persistence goes through one choke point that validates the
--- target subtree (`state_dir()/specialists/<hash(project cwd)>/`) and writes
--- with maki.fs.atomic_write.
+-- The pure core (everything above the maki-backed plumbing banner) is
+-- unit-tested without the host. Persistence goes through one choke point
+-- that validates the target subtree
+-- (`state_dir()/specialists/<hash(project cwd)>/`) and writes with
+-- maki.fs.atomic_write.
 
 local M = {}
 
--- Tolerant require: dotted in maki, file-relative under the luau CLI.
+-- Tolerant require: dotted name first; the file-relative sibling covers
+-- loaders that refuse dotted names (Luau-style require-by-string, maki's
+-- per-config-dir sandbox).
 local function req(dotted, sibling)
-  local ok, mod = pcall(require, dotted)
-  if ok and mod then
-    return mod
-  end
-  return require(sibling)
+    local ok, mod = pcall(require, dotted)
+    if ok and mod then
+        return mod
+    end
+    return require(sibling)
 end
 
 local Git = req("specialist_subagents.git", "./git")
@@ -29,13 +32,17 @@ local fnv1a = Git.fnv1a
 -- Pure core
 -- ---------------------------------------------------------------------------
 
+-- Canonical scope identity: the scope's file paths sorted and joined with
+-- NUL separators, so any order of the same set yields the same key.
 function M.scope_key(files)
-  local sorted = {}
-  for _, f in ipairs(files or {}) do
-    sorted[#sorted + 1] = f
-  end
-  table.sort(sorted, function(a, b) return a < b end)
-  return table.concat(sorted, "\0")
+    local sorted = {}
+    for _, f in ipairs(files or {}) do
+        sorted[#sorted + 1] = f
+    end
+    table.sort(sorted, function(a, b)
+        return a < b
+    end)
+    return table.concat(sorted, "\0")
 end
 
 -- Context key for a review: a verdict is changeset-level (the reviewer sees
@@ -44,17 +51,17 @@ end
 -- pairs of the full scope. A lookup hits only when the file's fingerprint
 -- AND this context match, so a sibling change invalidates sibling verdicts.
 function M.context_key(files)
-  local parts = {}
-  for _, f in ipairs(files or {}) do
-    parts[#parts + 1] = tostring(f.path or "") .. "\0" .. tostring(f.fingerprint or "")
-  end
-  table.sort(parts)
-  return fnv1a(table.concat(parts, "\0"))
+    local parts = {}
+    for _, f in ipairs(files or {}) do
+        parts[#parts + 1] = tostring(f.path or "") .. "\0" .. tostring(f.fingerprint or "")
+    end
+    table.sort(parts)
+    return fnv1a(table.concat(parts, "\0"))
 end
 
 -- Join key for an in-flight review: (specialist, file-set, fingerprint).
 function M.join_key(specialist, files, fingerprint)
-  return table.concat({ specialist, M.scope_key(files), fingerprint or "" }, "\0")
+    return table.concat({ specialist, M.scope_key(files), fingerprint or "" }, "\0")
 end
 
 -- Entry key: (specialist, path, fingerprint, context). The context component
@@ -62,30 +69,36 @@ end
 -- per (specialist, path). Legacy entries without a context key under "" and
 -- can therefore never hit a context-bearing lookup.
 function M.entry_key(specialist, path, fingerprint, context)
-  return table.concat({ specialist, path, fingerprint, context or "" }, "\0")
+    return table.concat({ specialist, path, fingerprint, context or "" }, "\0")
 end
 
+-- Fresh ledger state: empty in-flight registry, entry table, LRU order,
+-- and the default entry cap (overridable per load/record call).
 function M.new_state()
-  return {
-    in_flight = {}, -- join_key -> { specialist, files, fingerprint, result }
-    entries = {},   -- entry_key -> ledger entry
-    order = {},     -- LRU order of entry keys
-    cap = 500,
-  }
+    return {
+        in_flight = {}, -- join_key -> { specialist, files, fingerprint, result }
+        entries = {}, -- entry_key -> ledger entry
+        order = {}, -- LRU order of entry keys
+        cap = 500,
+    }
 end
 
+-- The in-flight record under a join key, or nil when nothing is running.
 function M.in_flight_get(state, key)
-  return state.in_flight[key]
+    return state.in_flight[key]
 end
 
+-- Store an in-flight record under a join key (dispatch builds the record).
 function M.in_flight_put(state, key, rec)
-  state.in_flight[key] = rec
+    state.in_flight[key] = rec
 end
 
+-- Remove and return the in-flight record under a join key (on completion
+-- or purge).
 function M.in_flight_pop(state, key)
-  local rec = state.in_flight[key]
-  state.in_flight[key] = nil
-  return rec
+    local rec = state.in_flight[key]
+    state.in_flight[key] = nil
+    return rec
 end
 
 -- Look up a fresh cache entry for one file. A hit requires the file's own
@@ -96,22 +109,22 @@ end
 -- legacy key, so a ""-context lookup must not collide with legacy rows.
 -- (context_key never returns "".) Bumps LRU on hit.
 function M.lookup(state, specialist, path, fingerprint, context)
-  if context == nil or context == "" then
-    return nil
-  end
-  local key = M.entry_key(specialist, path, fingerprint, context)
-  local entry = state.entries[key]
-  if not entry then
-    return nil
-  end
-  for i, k in ipairs(state.order) do
-    if k == key then
-      table.remove(state.order, i)
-      break
+    if context == nil or context == "" then
+        return nil
     end
-  end
-  state.order[#state.order + 1] = key
-  return entry
+    local key = M.entry_key(specialist, path, fingerprint, context)
+    local entry = state.entries[key]
+    if not entry then
+        return nil
+    end
+    for i, k in ipairs(state.order) do
+        if k == key then
+            table.remove(state.order, i)
+            break
+        end
+    end
+    state.order[#state.order + 1] = key
+    return entry
 end
 
 -- Record a review outcome for one file. entry.context is the scope context
@@ -119,17 +132,17 @@ end
 -- that satisfies nothing. Only parsed, known verdicts are gate-satisfying;
 -- unparsable reviews are stored verbatim with verdict=nil.
 function M.record(state, entry, cap)
-  local key = M.entry_key(entry.specialist, entry.path, entry.fingerprint, entry.context)
-  if state.entries[key] == nil then
-    state.order[#state.order + 1] = key
-  end
-  state.entries[key] = entry
-  local limit = cap or state.cap
-  while #state.order > limit do
-    local oldest = table.remove(state.order, 1)
-    state.entries[oldest] = nil
-  end
-  return key
+    local key = M.entry_key(entry.specialist, entry.path, entry.fingerprint, entry.context)
+    if state.entries[key] == nil then
+        state.order[#state.order + 1] = key
+    end
+    state.entries[key] = entry
+    local limit = cap or state.cap
+    while #state.order > limit do
+        local oldest = table.remove(state.order, 1)
+        state.entries[oldest] = nil
+    end
+    return key
 end
 
 -- Per-(implementer, reviewer, scope) iteration bookkeeping, shared across
@@ -137,56 +150,65 @@ end
 -- infinite fix<->re-review ping-pong even though each round changes the
 -- fingerprint.
 function M.iteration_key(implementer, reviewer, scope)
-  return table.concat({ implementer or "main", reviewer, M.scope_key(scope) }, "\0")
+    return table.concat({ implementer or "main", reviewer, M.scope_key(scope) }, "\0")
 end
 
+-- The recorded round count for an iteration key: 0 when absent, and 0
+-- with the entry dropped once `now - rec.at` exceeds `ttl` (the cap
+-- resets after the TTL).
 function M.count_iterations(it, key, now, ttl)
-  local rec = it[key]
-  if not rec then
-    return 0
-  end
-  if ttl and now and now - rec.at > ttl then
-    it[key] = nil
-    return 0
-  end
-  return rec.count
+    local rec = it[key]
+    if not rec then
+        return 0
+    end
+    if ttl and now and now - rec.at > ttl then
+        it[key] = nil
+        return 0
+    end
+    return rec.count
 end
 
+-- Increment (creating on first use) the round count for an iteration key
+-- and stamp it with `now`. Returns the new count.
 function M.bump_iterations(it, key, now)
-  local rec = it[key]
-  if not rec then
-    rec = { count = 0, at = now or 0 }
-    it[key] = rec
-  end
-  rec.count = rec.count + 1
-  rec.at = now or 0
-  return rec.count
+    local rec = it[key]
+    if not rec then
+        rec = { count = 0, at = now or 0 }
+        it[key] = rec
+    end
+    rec.count = rec.count + 1
+    rec.at = now or 0
+    return rec.count
 end
 
 -- Claims: glob overlap detection for path claims. Over-approximates on
 -- purpose (warn-by-default), but compares literal prefix and suffix around
 -- wildcards so `src/*.lua` and `src/*.rs` do not collide.
 local function claim_parts(pattern)
-  local p = tostring(pattern)
-  local wildcard = p:find("[%*%?%[]")
-  local prefix, suffix
-  if wildcard then
-    prefix = p:sub(1, wildcard - 1)
-    local tail = p:sub(wildcard):gsub("%*", ""):gsub("%?", ""):gsub("%[.-%]", "")
-    suffix = tail
-  else
-    prefix = p
-    suffix = ""
-  end
-  return prefix, suffix
+    local p = tostring(pattern)
+    local wildcard = p:find("[%*%?%[]")
+    local prefix, suffix
+    if wildcard then
+        prefix = p:sub(1, wildcard - 1)
+        local tail = p:sub(wildcard):gsub("%*", ""):gsub("%?", ""):gsub("%[.-%]", "")
+        suffix = tail
+    else
+        prefix = p
+        suffix = ""
+    end
+    return prefix, suffix
 end
 
+-- Whether two glob claims can match a common path: their literal
+-- prefixes must be prefix-compatible and their suffixes
+-- suffix-compatible (wildcard characters stripped). Deliberately
+-- over-approximates.
 function M.claims_overlap(a, b)
-  local pa, sa = claim_parts(a)
-  local pb, sb = claim_parts(b)
-  local prefix_ok = pa:sub(1, #pb) == pb or pb:sub(1, #pa) == pa
-  local suffix_ok = #sa == 0 or #sb == 0 or sa:sub(-#sb) == sb or sb:sub(-#sa) == sa
-  return prefix_ok and suffix_ok
+    local pa, sa = claim_parts(a)
+    local pb, sb = claim_parts(b)
+    local prefix_ok = pa:sub(1, #pb) == pb or pb:sub(1, #pa) == pa
+    local suffix_ok = #sa == 0 or #sb == 0 or sa:sub(-#sb) == sb or sb:sub(-#sa) == sa
+    return prefix_ok and suffix_ok
 end
 
 -- Find active sibling claims intersecting `claims`; `active` is a list of
@@ -194,106 +216,171 @@ end
 -- `skip(sibling) -> boolean`; rows it accepts are ignored (used to exempt
 -- same-dispatch self-overlap).
 function M.find_claim_conflicts(active, claims, skip)
-  local conflicts = {}
-  for _, sibling in ipairs(active or {}) do
-    if not (skip and skip(sibling)) then
-      for _, mine in ipairs(claims or {}) do
-        for _, theirs in ipairs(sibling.claims or {}) do
-          if M.claims_overlap(mine, theirs) then
-            conflicts[#conflicts + 1] = string.format(
-              "path claim %q overlaps %q already claimed by %s", mine, theirs,
-              sibling.owner or "another task")
-          end
+    local conflicts = {}
+    for _, sibling in ipairs(active or {}) do
+        if not (skip and skip(sibling)) then
+            for _, mine in ipairs(claims or {}) do
+                for _, theirs in ipairs(sibling.claims or {}) do
+                    if M.claims_overlap(mine, theirs) then
+                        conflicts[#conflicts + 1] = string.format(
+                            "path claim %q overlaps %q already claimed by %s",
+                            mine,
+                            theirs,
+                            sibling.owner or "another task"
+                        )
+                    end
+                end
+            end
         end
-      end
     end
-  end
-  return conflicts
+    return conflicts
 end
 
 -- ---------------------------------------------------------------------------
--- maki-backed persistence (never called from the pure core)
+-- maki-backed plumbing
 -- ---------------------------------------------------------------------------
 
+-- The ledger's subtree under the host state dir:
+-- state_dir()/specialists/<hash(project cwd)>/. pcall'd: the host env and
+-- path helpers are fallible, and both callers (read and write) turn a
+-- failure into (nil, error) instead of a raise.
 local function state_root(project_cwd)
-  local base = maki.env.state_dir()
-  if not base then
-    return nil, "state_dir unavailable"
-  end
-  local dir = maki.fs.joinpath(base, "specialists", fnv1a(project_cwd or ""))
-  return dir
+    local ok, dir, err = pcall(function()
+        local base = maki.env.state_dir()
+        if not base then
+            return nil, "state_dir unavailable"
+        end
+        return maki.fs.joinpath(base, "specialists", fnv1a(project_cwd or "")), nil
+    end)
+    if not ok then
+        return nil, tostring(dir)
+    end
+    if not dir then
+        return nil, err
+    end
+    return dir, nil
+end
+
+-- Read the persisted ledger. Returns (data, nil) when a readable ledger
+-- exists, (nil, nil) when none is persisted yet (the normal first-run
+-- case: no file, or an empty one), and (nil, error) when the ledger
+-- exists but cannot be read or decoded -- the caller records that instead
+-- of silently resetting the cache.
+local function load_persisted(project_cwd)
+    local dir, err = state_root(project_cwd)
+    if not dir then
+        return nil, err
+    end
+    local ok_read, text, rerr = pcall(function()
+        return maki.fs.read(maki.fs.joinpath(dir, "ledger.json"))
+    end)
+    if not ok_read then
+        -- the read raised: a plain missing file is the first-run case,
+        -- anything else is a real error
+        local msg = tostring(text)
+        if msg:find("not found", 1, true) or msg:find("no such", 1, true) then
+            return nil, nil
+        end
+        return nil, msg
+    end
+    if not text or text == "" then
+        -- maki.fs.read reports a missing (or empty) file as (nil, err):
+        -- not-found is the first run, anything else is a real error
+        if rerr and not (tostring(rerr):find("not found", 1, true) or tostring(rerr):find("no such", 1, true)) then
+            return nil, tostring(rerr)
+        end
+        return nil, nil
+    end
+    local ok_decode, data, derr = pcall(maki.json.decode, text, { luanil = { object = true, array = true } })
+    if not ok_decode then
+        return nil, "corrupt ledger: " .. tostring(data)
+    end
+    if not data then
+        return nil, "corrupt ledger: " .. tostring(derr)
+    end
+    if type(data) ~= "table" or type(data.entries) ~= "table" then
+        return nil, "corrupt ledger: unexpected shape"
+    end
+    return data, nil
 end
 
 -- fs_write choke point: every write goes through here and is confined to
--- state_dir()/specialists/<hash(project cwd)>/ledger.json.
-local function load_persisted(project_cwd)
-  local dir, err = state_root(project_cwd)
-  if not dir then
-    return nil, err
-  end
-  local ok, text = pcall(function()
-    return maki.fs.read(maki.fs.joinpath(dir, "ledger.json"))
-  end)
-  if not ok or not text or text == "" then
-    return nil
-  end
-  local data = maki.json.decode(text, { luanil = { object = true, array = true } })
-  if type(data) ~= "table" or type(data.entries) ~= "table" then
-    return nil
-  end
-  return data
-end
-
--- fs_write choke point: validates the subtree and uses atomic_write.
+-- state_dir()/specialists/<hash(project cwd)>/ledger.json; the subtree is
+-- validated and the write is atomic.
 local function persist(state, project_cwd)
-  local dir, err = state_root(project_cwd)
-  if not dir then
-    return nil, err
-  end
-  if not dir:find(maki.fs.normalize(maki.env.state_dir()), 1, true) then
-    return nil, "refusing to write outside the state dir"
-  end
-  local ok, mk_err = pcall(function() maki.fs.mkdir(dir, { parents = true }) end)
-  if not ok then
-    maki.log.debug("specialist-subagents: mkdir ignored: " .. tostring(mk_err))
-  end
-  local entries = {}
-  for _, key in ipairs(state.order) do
-    local e = state.entries[key]
-    if e then
-      entries[#entries + 1] = {
-        specialist = e.specialist, path = e.path, fingerprint = e.fingerprint,
-        context = e.context,
-        verdict = e.verdict, findings = e.findings, summary = e.summary,
-        raw = e.raw, ts = e.ts,
-      }
+    local dir, err = state_root(project_cwd)
+    if not dir then
+        return nil, err
     end
-  end
-  local encoded, enc_err = maki.json.encode({ version = 1, entries = entries })
-  if not encoded then
-    return nil, enc_err
-  end
-  local _, werr = maki.fs.atomic_write(maki.fs.joinpath(dir, "ledger.json"), encoded)
-  if werr then
-    return nil, werr
-  end
-  return true
+    local ok_norm, base_norm = pcall(function()
+        return maki.fs.normalize(maki.env.state_dir())
+    end)
+    if not ok_norm or type(base_norm) ~= "string" or not dir:find(base_norm, 1, true) then
+        return nil, "refusing to write outside the state dir"
+    end
+    local ok, mk_err = pcall(function()
+        maki.fs.mkdir(dir, { parents = true })
+    end)
+    if not ok then
+        pcall(function()
+            maki.log.debug("specialist-subagents: mkdir ignored: " .. tostring(mk_err))
+        end)
+    end
+    local entries = {}
+    for _, key in ipairs(state.order) do
+        local e = state.entries[key]
+        if e then
+            entries[#entries + 1] = {
+                specialist = e.specialist,
+                path = e.path,
+                fingerprint = e.fingerprint,
+                context = e.context,
+                verdict = e.verdict,
+                findings = e.findings,
+                summary = e.summary,
+                raw = e.raw,
+                ts = e.ts,
+            }
+        end
+    end
+    local encoded, enc_err = maki.json.encode({ version = 1, entries = entries })
+    if not encoded then
+        return nil, enc_err
+    end
+    local _, werr = maki.fs.atomic_write(maki.fs.joinpath(dir, "ledger.json"), encoded)
+    if werr then
+        return nil, werr
+    end
+    return true
 end
 
 -- Build the runtime state for one project: fresh tables plus whatever the
--- persisted ledger holds. Called lazily by dispatch.
+-- persisted ledger holds. A real load error (unreadable or corrupt
+-- ledger) is recorded with a warning and the state starts empty -- never
+-- a silent reset, and never a raise (the ledger is a cache; reviews fail
+-- closed on discovery instead). Called lazily by dispatch.
 function M.load_state(project_cwd, cap)
-  local state = M.new_state()
-  state.cap = cap or state.cap
-  local data = load_persisted(project_cwd)
-  if data then
-    for _, e in ipairs(data.entries or {}) do
-      if type(e) == "table" and type(e.path) == "string" then
-        M.record(state, e, cap)
-      end
+    local state = M.new_state()
+    state.cap = cap or state.cap
+    local data, err = load_persisted(project_cwd)
+    if not data and err then
+        pcall(function()
+            maki.log.warn(
+                "specialist-subagents: persisted ledger discarded for "
+                    .. tostring(project_cwd)
+                    .. " (starting empty): "
+                    .. tostring(err)
+            )
+        end)
     end
-  end
-  return state
+    if data then
+        for _, e in ipairs(data.entries or {}) do
+            if type(e) == "table" and type(e.path) == "string" then
+                M.record(state, e, cap)
+            end
+        end
+    end
+    return state
 end
 
 M.persist = persist

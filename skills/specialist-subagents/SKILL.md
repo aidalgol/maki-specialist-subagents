@@ -184,9 +184,9 @@ A specialist's prompt is built from the definition fields, the instruction
 file, the project's AGENTS.md files (unless `omit_agents_md = true`), and any
 skills named in the definition's `skills` field. Nothing else is injected. A
 specialist has read tools and can open the project's README or other docs,
-but nothing tells it they exist. Make the file self-contained: spell out
-what the specialist must know rather than relying on ambient project
-documentation. Cover:
+but nothing tells it they exist. Spell out what the specialist must know by
+naming the project's documentation and directing the specialist to the
+sections that govern its work. Cover the following areas:
 
 - **Role.** One short paragraph: what this specialist is and what it owns.
 - **Scope.** What to check, and what is out of scope. For reviewers, keep the
@@ -196,6 +196,18 @@ documentation. Cover:
   lines for changed files the scope did not cover — the harness audits
   coverage against that table.
 - **Style.** Imperative and concise. Specialists are workers, not conversationalists.
+
+Project rules stay in project documentation. Define the agent-specific
+behaviour — role, scope, what to flag, what the report must contain — but
+do not duplicate the project's rules and conventions from its README,
+CONTRIBUTING, or style guide into the instruction file. Name where they
+live and let the specialist read them. When a specialist needs information
+the project documents nowhere, put that information into the project's
+documentation — so human contributors get it too — and reference it from
+the instructions. Restating documented information is valid when it must
+be upfront in the agent's context: weigh how vital that is against the
+risk of the restatement drifting from the source of truth, and prefer a
+brief idiom over the rule's content.
 
 ## Delegate primer
 
