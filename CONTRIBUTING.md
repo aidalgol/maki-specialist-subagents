@@ -13,7 +13,7 @@ on bugs and workflow issues, but any type of contribution is welcome.
 
 1. Fork and clone the repo.
 2. Install dev dependencies:
-   - Lua 5.1
+   - Lua 5.5
    - [StyLua](https://github.com/JohnnyMorganz/StyLua)
    - [rumdl](https://github.com/rvben/rumdl)
    - [reuse](https://codeberg.org/fsfe/reuse-tool)
