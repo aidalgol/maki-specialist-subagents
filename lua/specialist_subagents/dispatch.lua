@@ -1002,6 +1002,11 @@ local function run_target_body(ctx, target, invoker, call, result)
     if kind == "review" then
         local scoped_files, cached, context = resolve_review_files(state, target, spec, snap, target.force_review)
         files, cached_entries, review_context = scoped_files, cached, context
+        -- force_review skipped the cache lookup: say so on the row, or a
+        -- forced re-run is indistinguishable from a first review.
+        if target.force_review then
+            result.forced = true
+        end
         for _, f in ipairs(files) do
             result.scope_files[#result.scope_files + 1] = f.path
         end
