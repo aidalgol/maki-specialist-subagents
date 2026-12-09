@@ -32,6 +32,16 @@ local fnv1a = Git.fnv1a
 -- Pure core
 -- ---------------------------------------------------------------------------
 
+-- Classify one maki.fs.read error as "plain missing file" (the first-run
+-- case for the persisted ledger) versus a real read failure. The host
+-- renders ENOENT as "No such file or directory" (capitalised), so match
+-- case-insensitively; anything else is a real error and must not be
+-- mistaken for a fresh ledger.
+function M.read_error_is_missing(msg)
+    local lowered = tostring(msg):lower()
+    return lowered:find("not found", 1, true) ~= nil or lowered:find("no such", 1, true) ~= nil
+end
+
 -- Canonical scope identity: the scope's file paths sorted and joined with
 -- NUL separators, so any order of the same set yields the same key.
 function M.scope_key(files)
@@ -277,16 +287,15 @@ local function load_persisted(project_cwd)
     if not ok_read then
         -- the read raised: a plain missing file is the first-run case,
         -- anything else is a real error
-        local msg = tostring(text)
-        if msg:find("not found", 1, true) or msg:find("no such", 1, true) then
+        if M.read_error_is_missing(text) then
             return nil, nil
         end
-        return nil, msg
+        return nil, tostring(text)
     end
     if not text or text == "" then
         -- maki.fs.read reports a missing (or empty) file as (nil, err):
         -- not-found is the first run, anything else is a real error
-        if rerr and not (tostring(rerr):find("not found", 1, true) or tostring(rerr):find("no such", 1, true)) then
+        if rerr and not M.read_error_is_missing(rerr) then
             return nil, tostring(rerr)
         end
         return nil, nil

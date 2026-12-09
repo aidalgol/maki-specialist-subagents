@@ -3,8 +3,11 @@
 -- SPDX-License-Identifier: MIT
 
 -- Ledger pure core: cache, LRU, join keys, iteration caps, claim overlap.
--- Persistence (load_state / persist) needs the maki host and is covered by
--- the live verification checklist in CONTRIBUTING.md.
+-- Persistence (load_state / persist) needs the maki host, so it is not
+-- tested here: its error contract (a missing ledger is the quiet first run;
+-- an unreadable or corrupt one is surfaced, never silently reset) is
+-- verified by the automated live E2E suite's ledger recovery tests
+-- (e2e/test_live.py; see CONTRIBUTING.md's Testing section).
 
 local lu = require("luaunit")
 
@@ -404,6 +407,25 @@ function TestLedger:test_find_claim_conflicts_nil_skip_is_backward_compatible()
     for i, c in ipairs(two_arg) do
         lu.assertEquals(nil_skip[i], c, "element " .. i .. " matches")
     end
+end
+
+-- read_error_is_missing classifies maki.fs.read failures: a plain missing
+-- file is the first-run case (quiet fresh ledger); the host renders ENOENT
+-- capitalised ("No such file or directory"), so the match is
+-- case-insensitive. Anything else is a real read failure.
+function TestLedger:test_read_error_is_missing_matches_host_enoent_casing()
+    lu.assertIsTrue(Ledger.read_error_is_missing("No such file or directory (os error 2)"))
+    lu.assertIsTrue(Ledger.read_error_is_missing("no such file or directory"))
+    lu.assertIsTrue(Ledger.read_error_is_missing("file not found: /x/ledger.json"))
+    lu.assertIsTrue(Ledger.read_error_is_missing("Not Found"))
+end
+
+function TestLedger:test_read_error_is_missing_rejects_real_read_failures()
+    lu.assertIsFalse(Ledger.read_error_is_missing("Permission denied (os error 13)"))
+    lu.assertIsFalse(Ledger.read_error_is_missing("is a directory"))
+    lu.assertIsFalse(Ledger.read_error_is_missing("file exceeds the 1048576-byte read limit"))
+    lu.assertIsFalse(Ledger.read_error_is_missing(""))
+    lu.assertIsFalse(Ledger.read_error_is_missing(nil))
 end
 
 return TestLedger
