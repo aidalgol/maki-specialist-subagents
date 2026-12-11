@@ -75,35 +75,164 @@ with `E2E_MODEL=MODEL_ID bats e2e/review-cache.bats`, or one test with
 ### Manual test list
 
 The following behaviors need a live TUI session. Verify these cases by hand
-when they change:
+when they change. Every prompt in this section goes into the main chat of a
+Maki session in this repo. Results are read from four places: the `delegate`
+tool result in the main chat, popups and the status bar, the `/tasks` tab
+(specialist transcript tabs), and messages arriving in the main chat.
 
-- **Compaction deferral**: with a background dispatch running, force a
-  compaction of the parent chat session, and confirm that it is deferred once
-  and then resumes; with `defer_compact = false`, confirm that no defer
-  happens. The same session-state limitation applies to specialist-side
-  compaction after `action = "message"`.
-- **Permission relay status bar**: in a non-YOLO session, trigger a specialist
-  permission relay window, and confirm that the status bar shows the y/s/n
-  hints and clears them on both an answer and the timeout.
-- **Background dispatch flow**: dispatch `background = true`, and confirm
-  that the receipt names a `bg-<n>` id and returns immediately, that the
-  aggregate report arrives as a message, that `action = "status"` /
-  `"message"` / `"stop"` reach the running dispatch, and that the `/tasks`
-  tab lists the backgrounded specialists. With `strict_claims = true`, also
-  confirm that the harness refuses a foreground dispatch with overlapping
-  claims while a background dispatch is still running. The suite automates
-  the headless side: `maki -p` refuses `background = true` because the
-  plugin gates on a live session, even with `--background-timeout`.
-- **Nested delegation**: dispatch a task to an implementation specialist, and
-  confirm that its local `delegate` tool offers only its enabled review
-  targets (`delegate.reviews`) and that a nested task dispatch is refused by
-  the harness. Nested dispatches currently cannot run headless: they fail
-  with "attempt to yield across metamethod/C-call boundary", so verify this
-  in the TUI until that host limitation is fixed.
-- **Discovery read denial**: deny read on a `lua/specialists/` tree with
-  `chmod 000`, and confirm the scan failure is reported as a discovery error,
-  not "no specialists found". The suite automates the corrupted-tree variant,
-  which does fail closed; the read-denial case currently degrades to "none
-  discovered", so check it when fixing that gap.
-- **Message fallback**: send `action = "message"` to a background specialist
-  whose send fails, and confirm the row reports the task-notify fallback.
+#### Permission relay status bar
+
+Setup: a session not in YOLO/auto-approve mode; `permission_relay = true`
+(default). This repo has no `.maki/permissions.toml`, so any specialist bash
+call prompts.
+
+Prompt to type:
+
+```text
+Dispatch a task to test-engineer with the brief: "Run exactly this command in bash and report its output: echo relay-probe"
+```
+
+Look for:
+
+1. While the specialist's bash call is pending, a popup titled
+   `specialist permission` opens at the input caret, showing the bash
+   command.
+2. The status bar shows the hints `y allow`, `s always`, `n deny`.
+3. Press n: the popup closes, the status-bar hints clear, and the
+   specialist receives the denial guidance, which begins with `The user denied this
+call in the specialist permission relay.`, visible in the specialist's
+   transcript tab under `/tasks` or in its final report.
+4. Repeat with a fresh dispatch and do not answer: after ~55 s the window
+   times out on its own, the hints clear, and the call is denied with the
+   `relay timed out` guidance.
+
+Note: s (`allow for this specialist`) caches the decision for that
+specialist session only.
+
+#### Background dispatch flow
+
+Setup: `allow_background = true` (default); a live TUI session.
+
+Prompt to type (a long brief, so the specialist stays running through the flow):
+
+```text
+Use delegate with background = true to dispatch a task to test-engineer with claims = ["lua/**"] and the brief: "Read STYLE.md, justfile, and spec/run.lua, then summarize the test setup in three sentences."
+```
+
+Look for:
+
+1. The `delegate` tool result appears immediately and reads
+   `Background dispatch bg-1 started: 1 specialist(s): test-engineer(task).`
+2. Run `/tasks`: the test-engineer task is listed under this chat,
+   and opening it shows the specialist's live transcript.
+3. While it runs, type `Use delegate with action = "status"`: the tool result
+   lists `bg-1` with a running row (`bg-1 (background, 12s): test-engineer(task) running`).
+4. Type `Use delegate with action = "message", dispatch = "bg-1", text = "Wrap up and report now."`:
+   the result row reports delivery with no error (`bg-1 test-engineer(task): queued`).
+5. When the specialist finishes, an aggregate report arrives as a message in the main chat. The
+   notification display reads `specialist-subagents: bg-1 finished (1/1 completed)`, the report head
+   reads `Specialist delegation: 1 target(s), 1 completed, 0 not completed`, and its section reads
+   `== test-engineer (task) -- done`.
+
+Variant (`strict_claims`): add `strict_claims = true` to the `setup({ ... })`
+call in `.maki/init.lua`, `/reload`, and re-run the background dispatch above.
+While the re-run dispatch (bg-1) is still running, type:
+
+```text
+Use delegate to dispatch a task to test-engineer with claims = ["lua/**"] and the brief: "Report the Lua version."
+```
+
+The call returns immediately without opening a session, with an error starting
+`strict_claims:`. Set the option back to `false` and `/reload`.
+
+Note: headless is automated. `maki -p` refuses `background = true` because
+the plugin gates on a live session, even with `--background-timeout`.
+
+#### Nested delegation
+
+Setup: a live TUI session; dispatch a task to an implementation specialist.
+
+Prompt to type:
+
+```text
+Dispatch a task to test-engineer with the brief: "List every target your delegate tool offers. Then attempt a delegate call with kind = \"task\" targeting technical-writer, and report the exact error text you get back."
+```
+
+Where to look: the specialist's final report returns as the `delegate` tool
+result in the main chat (its live transcript is also visible in its tab under
+`/tasks`).
+
+Look for:
+
+1. The report lists only review targets (lua-code-reviewer,
+   security-engineer, technical-writer) and not the implementation specialist
+   (test-engineer).
+2. The nested attempt failed with the exact error `task dispatches are main-only: route
+cross-discipline work through the orchestrator, not a nested dispatch`.
+
+Note: nested dispatches cannot run headless. They fail with `attempt to yield
+across metamethod/C-call boundary`, so verify this in the TUI until that host
+limitation is fixed.
+
+#### Discovery read denial
+
+Steps (shell, then TUI):
+
+1. `chmod 000 .maki/lua/specialists` (the Lua specialist-module tree, not the
+   `.md` bodies in `.maki/specialists/`);
+2. In the TUI, trigger specialist discovery, for example by typing
+   `Run a technical-writer review.`
+
+Expected (target behavior, not yet met by this repo): the `delegate` call
+fails immediately with `error: broken specialist definitions:`, followed by a
+line indented by two spaces that starts `- project specialists scan failed:`, and _not_ with
+`- (none discovered; check .maki/lua/specialists/)`.
+Today the read-denial case degrades to `- (none discovered; check .maki/lua/specialists/)`.
+
+Cleanup: `chmod 755 .maki/lua/specialists`.
+
+Note: the e2e suite automates the corrupted-tree variant, which does fail
+closed; the read-denial case is checked when that gap is fixed.
+
+#### Message fallback
+
+Setup: `allow_background = true` (default); a live TUI session.
+
+Prompt to type (same long-brief background dispatch as in Background dispatch
+flow):
+
+```text
+Use delegate with background = true to dispatch a task to test-engineer with the brief: "Read STYLE.md, justfile, and spec/run.lua, then summarize the test setup in three sentences."
+```
+
+Steps:
+
+1. While it runs, open `/tasks` and stop the test-engineer task from its tab;
+2. Type `Use delegate with action = "message", dispatch = "bg-1", text = "Are you there?"`.
+
+Look for: the result row for the message reports `send failed; queued via task notify`. The
+message was queued through the task-notify channel instead of failing silently.
+
+#### Compaction deferral
+
+Note: this is the longest test because it requires filling the context window to
+trigger a compaction.
+
+Setup: a background dispatch running (`allow_background = true`, default),
+and `defer_compact = true` (default), unless testing the disabled case.
+
+Steps:
+
+1. While the background dispatch is running, let the parent chat session
+   compact automatically. Do not trigger the manual `/compact` command here.
+2. Repeat with `defer_compact = false` set in the `setup({ ... })` call in
+   `.maki/init.lua` (`/reload` first).
+
+Expected: the automatic compaction is deferred once, then resumes; with
+`defer_compact = false`, no defer happens. After `action = "message"` delivers
+text into a live specialist session, a compaction is queued on that specialist
+session (reason `requested`); Maki grants at most one requested compaction at
+a time, so a second request is absorbed while one is outstanding.
+
+Note: only automatic compactions are deferred. A manual `/compact` is not
+deferred (`lua/specialist_subagents/compact.lua`).
