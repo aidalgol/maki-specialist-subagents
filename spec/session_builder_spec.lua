@@ -234,4 +234,69 @@ function TestSessionBuilder:test_reduce_defs_on_error_exhausts_cleanly()
     lu.assertEquals(dropped, nil)
 end
 
+-- `session_opts` assembles the maki.agent.session args table. The security
+-- property under test: `mcp` is granted only when the specialist's spec sets
+-- it to exactly `true`, and a background dispatch session is pinned
+-- (`session`, `scope = "task"`) only when a non-empty bg session id is
+-- passed; both are privilege boundaries, never defaults.
+function TestSessionBuilder:test_session_opts_composes_name_colon_kind_and_carries_common_fields()
+    local defs = { { name = "read" } }
+    local local_tools = { { delegate = {} } }
+    local model_spec = { model = "some-model" }
+    local args = SB.session_opts(
+        { name = "scss-reviewer", thinking = "high" },
+        "review",
+        model_spec,
+        "the system prompt",
+        defs,
+        local_tools
+    )
+    lu.assertEquals(args, {
+        system = "the system prompt",
+        tools = defs,
+        local_tools = local_tools,
+        name = "scss-reviewer:review",
+        audience = "general_sub",
+        mcp = false,
+        model_spec = model_spec,
+        thinking = "high",
+    }, "no bg_session: exactly the common fields, no session or scope key")
+end
+
+function TestSessionBuilder:test_session_opts_mcp_granted_only_when_exactly_true()
+    local function mcp_of(mcp)
+        return SB.session_opts({ name = "s", mcp = mcp }, "task", nil, "p", {}, nil).mcp
+    end
+    lu.assertEquals(mcp_of(true), true)
+    -- negative case: MCP servers are not exposed to a specialist whose spec
+    -- merely carries a truthy-looking value
+    lu.assertEquals(mcp_of(nil), false)
+    lu.assertEquals(mcp_of("true"), false, "the string 'true' does not grant mcp")
+    lu.assertEquals(mcp_of(1), false)
+end
+
+function TestSessionBuilder:test_session_opts_thinking_passes_through_untouched()
+    local function thinking_of(thinking)
+        return SB.session_opts({ name = "s", thinking = thinking }, "task", nil, "p", {}, nil).thinking
+    end
+    lu.assertEquals(thinking_of(nil), nil, "an unclamped spec stays unclamped")
+    lu.assertEquals(thinking_of("high"), "high")
+    lu.assertEquals(thinking_of(0), 0, "a numeric clamp passes through verbatim")
+end
+
+function TestSessionBuilder:test_session_opts_bg_session_pins_the_session_to_the_task()
+    local args = SB.session_opts({ name = "s" }, "task", nil, "p", {}, nil, "sess-7f")
+    lu.assertEquals(args.session, "sess-7f")
+    lu.assertEquals(args.scope, "task")
+end
+
+function TestSessionBuilder:test_session_opts_without_a_bg_session_carries_no_session_or_scope()
+    for _, case in ipairs({ { nil, "nil bg_session" }, { "", "empty bg_session" }, { 42, "non-string bg_session" } }) do
+        local bg, label = case[1], case[2]
+        local args = SB.session_opts({ name = "s" }, "task", nil, "p", {}, nil, bg)
+        lu.assertEquals(args.session, nil, label .. " pins no session")
+        lu.assertEquals(args.scope, nil, label .. " pins no scope")
+    end
+end
+
 return TestSessionBuilder

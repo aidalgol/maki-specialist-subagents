@@ -262,10 +262,11 @@ end
 -- (empty when maki.task.list is unavailable, e.g. under `maki -p`).
 --
 -- maki.agent.list is WRONG here: it only lists sessions plugins opened
--- without a ctx (background sessions). Specialist sessions are opened with
--- the dispatch ctx, and those surface as tasks: maki.task.list entries carry
--- the session id as the task id, plus a plugin field — and that same id is
--- what ctx:task_id() reports inside the sub's tool calls.
+-- without a ctx (background sessions), never the ctx-based foreground ones.
+-- Specialist sessions are opened in one of those two forms and surface as
+-- tasks: maki.task.list entries carry the session id as the task id, plus a
+-- plugin field — and that same id is what ctx:task_id() reports inside the
+-- sub's tool calls.
 function M.snapshot_ids(ctx)
     local ids = {}
     if type(maki) ~= "table" or type(maki.task) ~= "table" then

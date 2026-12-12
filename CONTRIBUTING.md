@@ -133,6 +133,12 @@ Look for:
    notification display reads `specialist-subagents: bg-1 finished (1/1 completed)`, the report head
    reads `Specialist delegation: 1 target(s), 1 completed, 0 not completed`, and its section reads
    `== test-engineer (task) -- done`.
+6. Re-run the dispatch. Open the specialist's task tab and press Esc while it is running. Because
+   the session is pinned to this chat, stopping that task cancels the prompt, and the specialist's
+   report section reads `Error: prompt failed: stopped by user`.
+7. Re-run the dispatch, then close the chat after the `delegate` tool result and before the
+   background task starts. The dispatch completes promptly instead of hanging. Verify the outcome in
+   the log; if Maki cannot deliver the aggregate report, the plugin logs the failure.
 
 Variant (`strict_claims`): add `strict_claims = true` to the `setup({ ... })`
 call in `.maki/init.lua`, `/reload`, and re-run the background dispatch above.

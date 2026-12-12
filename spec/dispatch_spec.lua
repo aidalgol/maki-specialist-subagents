@@ -886,4 +886,40 @@ function TestDispatch:test_broken_catalog_fails_closed_through_registry()
     lu.assertEquals(gwarnings, { "w" }, "the catalog's warnings ride along with the error")
 end
 
+-- The per-run `call` tables. Pure. `background_call` seeds the background
+-- budget with the validation pass's refusal count (a target is never
+-- counted twice) and carries the parent chat session id; `inherited_call`
+-- propagates only `bg_session` from the parent call -- the nested budget
+-- restarts at 0.
+function TestDispatch:test_background_call_carries_used_verbatim_and_the_bg_session()
+    local refused = { { specialist = "a" }, { specialist = "b" }, { specialist = "c" } }
+    local call = Dispatch.background_call("/proj", #refused, "sess-D9")
+    lu.assertEquals(call, { cwd = "/proj", used = 3, bg_session = "sess-D9" })
+end
+
+function TestDispatch:test_background_call_allows_a_nil_bg_session()
+    -- headless host: no chat session to pin, and `used = 0` opens the full budget
+    local call = Dispatch.background_call("/proj", 0, nil)
+    lu.assertEquals(call.cwd, "/proj")
+    lu.assertEquals(call.used, 0)
+    lu.assertEquals(call.bg_session, nil)
+end
+
+function TestDispatch:test_inherited_call_inherits_bg_session_and_resets_the_budget()
+    local parent = Dispatch.background_call("/proj", 7, "sess-D1")
+    local call = Dispatch.inherited_call("/proj", parent)
+    lu.assertEquals(call, { cwd = "/proj", used = 0, bg_session = "sess-D1" })
+end
+
+function TestDispatch:test_inherited_call_without_a_parent_call_yields_no_bg_session()
+    local call = Dispatch.inherited_call("/proj", nil)
+    lu.assertEquals(call, { cwd = "/proj", used = 0 }, "no parent: nothing inherits, budget restarts")
+    -- a parent call without a bg_session contributes nothing either
+    local groundless = Dispatch.inherited_call("/proj", { cwd = "/proj", used = 9 })
+    lu.assertEquals(groundless, { cwd = "/proj", used = 0 })
+    -- malformed input, negative case: a non-table parent must not smuggle a
+    -- session id into the nested call
+    lu.assertEquals(Dispatch.inherited_call("/proj", "sess-D1"), { cwd = "/proj", used = 0 })
+end
+
 return TestDispatch
