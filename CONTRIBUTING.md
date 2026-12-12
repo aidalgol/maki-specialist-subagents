@@ -156,12 +156,12 @@ the plugin gates on a live session, even with `--background-timeout`.
 
 #### Nested delegation
 
-Setup: a live TUI session; dispatch a task to an implementation specialist.
+Setup: a live TUI session.
 
 Prompt to type:
 
 ```text
-Dispatch a task to test-engineer with the brief: "List every target your delegate tool offers. Then attempt a delegate call with kind = \"task\" targeting technical-writer, and report the exact error text you get back."
+Dispatch a task to test-engineer with the brief: "1. Report your delegate tool's input_schema verbatim. 2. Call delegate with exactly {\"technical-writer\": {\"brief\": \"Reply with the single word OK.\", \"scope\": {\"basis\": \"changed\"}}} and return the full result text. 3. Call delegate again with the same input plus \"kind\": \"task\", even though the schema does not list kind, and return the full result text."
 ```
 
 Where to look: the specialist's final report returns as the `delegate` tool
@@ -170,15 +170,34 @@ result in the main chat (its live transcript is also visible in its tab under
 
 Look for:
 
-1. The report lists only review targets (lua-code-reviewer,
-   security-engineer, technical-writer) and not the implementation specialist
-   (test-engineer).
-2. The nested attempt failed with the exact error `task dispatches are main-only: route
-cross-discipline work through the orchestrator, not a nested dispatch`.
+1. Step 1: the report lists only the review targets (lua-code-reviewer,
+   security-engineer, technical-writer) and no `kind` parameter in the
+   `input_schema`.
+2. Step 2: on the current Maki version the result fails with text containing
+   `attempt to yield`, the documented yield limitation. The failure can name
+   the scan, the fan-out, or a pipeline error depending on catalog-cache
+   timing; every variant contains `attempt to yield`. A failure that contains
+   `attempt to yield` is the yield limitation; any other failure is a new bug.
+   Investigate it. After the Maki fix (see the root-cause note after this
+   list), this step must return an aggregate report, a technical-writer review
+   over no changed files.
+3. Step 3: the plugin's policy refusal, exactly
+   `task dispatches are main-only: route cross-discipline work through the
+   orchestrator, not a nested dispatch` (`lua/specialist_subagents/dispatch.lua:443`).
+   This depends on Maki not schema-validating local-tool input; if Maki
+   starts validating, this step returns a schema rejection instead. Either
+   outcome documents the by-design refusal. Record which one happened.
 
-Note: nested dispatches cannot run headless. They fail with `attempt to yield
-across metamethod/C-call boundary`, so verify this in the TUI until that host
-limitation is fixed.
+Note: the yield limitation is not headless-specific. It applies to every
+local-tool handler, TUI included. Root cause: Maki invokes
+`local_tools` handlers synchronously (`maki-lua/src/api/agent.rs`
+`call_local_tool` uses a synchronous `Function::call`; registered tools use
+`call_async` (`api/tool.rs:1471`), which is what Maki is expected to use for
+local handlers). Nested dispatch therefore cannot run in a local-tool handler
+today.
+This test runs in the TUI because the TUI is where the limitation can be
+observed, not because nested dispatch works there. Main-to-specialist
+dispatches are unaffected.
 
 #### Discovery read denial
 

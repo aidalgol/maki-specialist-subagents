@@ -114,6 +114,13 @@ local function valid_stem(stem)
     return type(stem) == "string" and stem:match("^[A-Za-z_][A-Za-z0-9_]*$") ~= nil
 end
 
+-- True when the error text is a Lua "attempt to yield" failure: the maki
+-- host stopped the handler mid-call because the context cannot yield
+-- (local tool handlers), not because a definition is broken.
+function M.is_host_yield_error(msg)
+    return type(msg) == "string" and msg:find("attempt to yield", 1, true) ~= nil
+end
+
 -- Discover specialists for a project cwd. Returns (catalog, warnings, errors)
 -- where catalog maps name -> normalized spec with `.source` (root kind +
 -- path). `errors` are fatal: the plugin refuses to dispatch while any
@@ -132,6 +139,13 @@ function M.discover(cwd)
     local errors = {}
 
     local function scan(root_kind, root, module_prefix)
+        -- maki 0.7.4 invokes local_tools handlers with a synchronous
+        -- Function::call (maki-lua/src/api/agent.rs, call_local_tool, 2217-2226;
+        -- registered tools use call_async, api/tool.rs:1471), so the yielding
+        -- maki.fs.glob below raises when the handler runs in a nested-delegation
+        -- context. The classifier in the error branch below tells that host
+        -- limitation apart from a real scan failure.
+        -- See CONTRIBUTING.md's "Nested delegation" section for the host context.
         local ok_glob, files, gerr = pcall(maki.fs.glob, "*.lua", { path = root, gitignore = false })
         if not ok_glob then
             files, gerr = nil, files
@@ -140,9 +154,16 @@ function M.discover(cwd)
             if gerr and (tostring(gerr):find("not found", 1, true) or tostring(gerr):find("no such", 1, true)) then
                 return -- missing dir: a normal, empty root
             end
-            -- fail closed: a scan that failed for any other reason must
-            -- not look like "no specialists found"
-            errors[#errors + 1] = root_kind .. " specialists scan failed: " .. tostring(gerr)
+            if M.is_host_yield_error(gerr) then
+                errors[#errors + 1] = root_kind
+                    .. " specialists scan failed: maki host limitation ("
+                    .. tostring(gerr)
+                    .. '): the handler running this scan cannot yield (maki local_tools handlers are invoked without a resumable coroutine), so nested dispatch cannot run here — this is not a broken definition; see CONTRIBUTING.md "Nested delegation".'
+            else
+                -- fail closed: a scan that failed for any other reason must
+                -- not look like "no specialists found"
+                errors[#errors + 1] = root_kind .. " specialists scan failed: " .. tostring(gerr)
+            end
             return
         end
         table.sort(files)
