@@ -26,7 +26,7 @@ ledger.
 - `security-engineer` — the plugin's privileged surface: trust boundaries,
   privilege grants, argv/path/state injection, budgets.
 - `technical-writer` — prose against the red-hat technical writing style
-  (`**/*.md`).
+  (`**/*.md`, `**/*.lua`, `**/*.bats`, `**/*.bash`, `justfile`, `**/*.toml`).
 - `test-engineer` — authors the LuaUnit specs in `spec/`; delegate test-writing
   to it rather than writing specs by hand.
 
