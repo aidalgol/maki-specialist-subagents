@@ -268,22 +268,23 @@ The suite itself:
   never raise.
 - Every bug fixed in this repository gains a failing-first case, written
   before the fix lands, when the fixed behaviour does not need the Maki
-  API. Host-dependent fixes are verified against the checklist in
-  [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing) instead. Prefer
+  API. Host-dependent fixes are additionally verified against the
+  checklist in [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing). Prefer
   regression fixtures over prose: when a parsing or formatting bug is
   fixed, check in the incident's raw input and assert on the parsed output
   (see the parse-gap fixture in `spec/report_spec.lua`).
 - Specs stay deterministic and Maki-independent: no sleeps, no network, no
   filesystem writes outside a temp dir; iteration-count tests use injected
-  clocks. Specs never touch a real `maki` host, and mocking or stubbing
-  `maki` functions is not allowed. A stub emulates one release's host
-  behaviour and goes stale on the next release, reporting false tests.
-  Anything that needs the Maki API cannot be unit tested; assert the pure
-  contract instead, note the limitation in a comment, and verify the
-  host-dependent behaviour against the checklist in
-  [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing). The only permitted
-  reference to the `maki` global in a spec is an assertion on its absence,
-  as in the no-host guard test in `spec/dispatch_spec.lua`.
+  clocks. Specs never touch a real `maki` host. A spec may stub `maki`
+  functions, but a stub must only ever be based on documented behaviour for
+  the version of Maki corresponding with `min_maki_version` in
+  `plugin.toml`. When the documentation does not cover the behaviour a test
+  needs, leave that behaviour unstubbed and verify it against the checklist in
+  [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing) instead. Bumping
+  `min_maki_version` invalidates the basis of every existing stub, so
+  re-check them against the new version's documentation. The no-host guard
+  test in `spec/dispatch_spec.lua` is the pattern for a spec that runs
+  without a stub.
 - The security controls — `..` path rejection, leading-dash argv
   rejection, claim-overlap detection, unparsable-verdict handling — carry
   their negative cases. A control without its negative case is a bug.

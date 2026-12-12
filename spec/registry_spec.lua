@@ -3,9 +3,10 @@
 -- SPDX-License-Identifier: MIT
 
 -- Registry pure core: the yield-failure classifier. discover() is
--- host-bound end to end, so its scan-failure branches are verified against
--- the CONTRIBUTING.md "Nested delegation" checklist instead of a spec
--- double (STYLE.md forbids stubbing the maki global in specs).
+-- host-bound end to end; its scan-failure branches are verified against the
+-- CONTRIBUTING.md "Nested delegation" checklist (the yield-limitation branch)
+-- and "Discovery read denial" checklist (the fail-closed branch, not yet met —
+-- see that section's note) rather than a spec double of maki.fs.glob.
 
 local lu = require("luaunit")
 
