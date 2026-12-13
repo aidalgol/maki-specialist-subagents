@@ -10,7 +10,7 @@ return {
     type = "review",
     description = "Reviews Lua for maki API misuse, error propagation, permission declarations, and conventions.",
     instructions = "lua-code-reviewer.md",
-    model = { spec = "synthetic/hf:zai-org/GLM-5.3" },
+    model = { spec = "synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1017" },
     thinking = "xhigh",
     review = { files = { "lua/**/*.lua", "spec/**/*.lua" } },
     skills = { "maki-plugin-dev" },
