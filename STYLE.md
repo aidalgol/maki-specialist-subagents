@@ -84,27 +84,37 @@ end
 ```
 
 Host-facing modules do not read the `maki` global at load time. They either
-`pcall(require, "specialist_subagents.compat")` up top (see entry halves of
-`dispatch.lua`) or reach the host through a lazy accessor like
+`pcall(require, "specialist_subagents.compat")` up top (see the load-time
+block in `dispatch.lua`) or reach the host through a lazy accessor like
 `require_maki()` in git.lua, called inside functions. Load-time code cannot
 yield, so nothing that touches `maki.fs.*` runs in the `local` section of a
 module loaded at startup.
 
-A module that must load both under the Maki host and under the plain-Lua
-test harness gets a tolerant require helper: try the dotted name first, fall
-back to a file-relative require.
+A load-time sibling load in a module that runs under both the Maki host
+and the plain-Lua test harness goes through the shared compat shim. Try the
+dotted name first; fall back to the file-relative sibling verbatim.
 
 ```lua
--- Tolerant require: dotted in Maki, file-relative under the Lua CLI
--- interpreter.
-local function req(dotted, sibling)
-    local ok, mod = pcall(require, dotted)
-    if ok and mod then
-        return mod
-    end
-    return require(sibling)
+-- Tolerant require: dotted name first; the file-relative sibling covers
+-- loaders that refuse dotted names (Luau-style require-by-string, maki's
+-- per-config-dir sandbox).
+local ok_compat, Compat = pcall(require, "specialist_subagents.compat")
+if not ok_compat or type(Compat) ~= "table" then
+    Compat = require("./compat")
 end
+
+local Spec = Compat.require("specialist_subagents.spec", "./spec")
 ```
+
+`Compat.require` is the tested seam: it takes an injectable `reqfn`, so
+specs can drive both paths without a real host. Sibling paths reach `reqfn`
+verbatim — never a composition of the two, which can never be a module name
+that resolves. This covers the load-time sibling loads in the shared modules
+under `lua/specialist_subagents/`, and the lazy sibling load in `compact.lua`
+(`install()`). The entry module (`lua/specialist_subagents.lua`) loads its
+siblings with plain dotted requires, host-only by design, and `ui.lua` is the
+one shared module that keeps its lazy sibling requires inside functions as
+plain dotted requires.
 
 The two entry points stay separate: the root `init.lua` serves the
 vendored-config flow (`require("specialist_subagents")` merged into a

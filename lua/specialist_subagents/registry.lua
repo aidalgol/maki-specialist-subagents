@@ -20,16 +20,13 @@ local M = {}
 -- Tolerant require: dotted name first; the file-relative sibling covers
 -- loaders that refuse dotted names (Luau-style require-by-string, maki's
 -- per-config-dir sandbox).
-local function req(dotted, sibling)
-    local ok, mod = pcall(require, dotted)
-    if ok and mod then
-        return mod
-    end
-    return require(sibling)
+local ok_compat, Compat = pcall(require, "specialist_subagents.compat")
+if not ok_compat or type(Compat) ~= "table" then
+    Compat = require("./compat")
 end
 
-local Spec = req("specialist_subagents.spec", "./spec")
-local Ledger = req("specialist_subagents.ledger", "./ledger")
+local Spec = Compat.require("specialist_subagents.spec", "./spec")
+local Ledger = Compat.require("specialist_subagents.ledger", "./ledger")
 
 local CATALOG_TTL = 5 -- seconds
 
