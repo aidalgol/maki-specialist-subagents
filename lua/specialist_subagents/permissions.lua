@@ -258,6 +258,22 @@ end
 -- maki-backed plumbing
 -- ---------------------------------------------------------------------------
 
+-- Guarded maki.task.list: returns the task list, or nil when the host lacks
+-- the API or the call fails. The callers differ in only one way — whether
+-- they return an empty table or nil on failure — so the guard lives here.
+local function list_tasks()
+    if type(maki) ~= "table" or type(maki.task) ~= "table" then
+        return nil
+    end
+    local ok, tasks = pcall(function()
+        return maki.task.list()
+    end)
+    if not ok or type(tasks) ~= "table" then
+        return nil
+    end
+    return tasks
+end
+
 -- Ids of the subagent tasks currently listed for the focused session
 -- (empty when maki.task.list is unavailable, e.g. under `maki -p`).
 --
@@ -269,13 +285,8 @@ end
 -- sub's tool calls.
 function M.snapshot_ids(ctx)
     local ids = {}
-    if type(maki) ~= "table" or type(maki.task) ~= "table" then
-        return ids
-    end
-    local ok, tasks = pcall(function()
-        return maki.task.list()
-    end)
-    if not ok or type(tasks) ~= "table" then
+    local tasks = list_tasks()
+    if not tasks then
         return ids
     end
     for _, t in ipairs(tasks) do
@@ -317,13 +328,8 @@ end
 -- the requested compaction, which work with the relay off. Returns the task
 -- id, or nil when maki.task.list is unavailable or attribution failed.
 function M.task_id_for(ctx, before, name, kind)
-    if type(maki) ~= "table" or type(maki.task) ~= "table" then
-        return nil
-    end
-    local ok, tasks = pcall(function()
-        return maki.task.list()
-    end)
-    if not ok then
+    local tasks = list_tasks()
+    if not tasks then
         return nil
     end
     return M.diff_new_task(tasks, before, name, kind)
@@ -340,13 +346,8 @@ function M.track_new(ctx, before, name, kind)
     if not Config.permission_relay then
         return nil
     end
-    if type(maki) ~= "table" or type(maki.task) ~= "table" then
-        return nil
-    end
-    local ok, tasks = pcall(function()
-        return maki.task.list()
-    end)
-    if not ok then
+    local tasks = list_tasks()
+    if not tasks then
         return nil
     end
     local id = M.diff_new_task(tasks, before, name, kind)
@@ -390,13 +391,8 @@ function M.adopt(task_id)
     if type(task_id) ~= "string" or task_id == "" or task_id == "main" then
         return nil
     end
-    if type(maki) ~= "table" or type(maki.task) ~= "table" then
-        return nil
-    end
-    local ok, tasks = pcall(function()
-        return maki.task.list()
-    end)
-    if not ok or type(tasks) ~= "table" then
+    local tasks = list_tasks()
+    if not tasks then
         return nil
     end
     for _, t in ipairs(tasks) do
@@ -420,13 +416,8 @@ end
 -- from outliving the session. Task ids are not recycled, so a dead id can
 -- never come back.
 local function live_task_ids()
-    if type(maki) ~= "table" or type(maki.task) ~= "table" then
-        return nil
-    end
-    local ok, tasks = pcall(function()
-        return maki.task.list()
-    end)
-    if not ok or type(tasks) ~= "table" then
+    local tasks = list_tasks()
+    if not tasks then
         return nil
     end
     local live = {}
