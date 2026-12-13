@@ -37,6 +37,7 @@ if not ok_compat or type(Compat) ~= "table" then
 end
 
 local Registry = Compat.require("specialist_subagents.registry", "./registry")
+local Report = Compat.require("specialist_subagents.report", "./report")
 
 local M = {}
 
@@ -264,12 +265,8 @@ function M.preamble(spec, kind, invocation)
         spec.type
     )
     if invocation.chain and #invocation.chain > 0 then
-        local names = { "main" }
-        for _, hop in ipairs(invocation.chain) do
-            names[#names + 1] = hop.name .. "(" .. (hop.kind or "?") .. ")"
-        end
         out[#out + 1] = "Invocation chain: "
-            .. table.concat(names, " -> ")
+            .. Report.fmt_chain(invocation.chain)
             .. string.format(" (you run at depth %d).", invocation.depth or 0)
     end
     out[#out + 1] =

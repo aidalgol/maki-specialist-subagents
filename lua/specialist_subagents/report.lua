@@ -277,7 +277,9 @@ local function fmt_duration(ms)
 end
 
 -- The invocation chain as "main -> reviewer(review)"; "main" when empty.
-local function fmt_chain(chain)
+-- Shared with the harness preamble (session_builder) so the chain renders
+-- identically in the caller's report and the sub agent's prompt.
+function M.fmt_chain(chain)
     if not chain or #chain == 0 then
         return "main"
     end
@@ -346,7 +348,7 @@ function M.format_target(r)
         out[#out + 1] = "Note: report tail was unparsable or only partially parsed; raw review text follows."
         out[#out + 1] = (r.raw or ""):gsub("%s+$", "")
     end
-    out[#out + 1] = "Chain: " .. fmt_chain(r.chain)
+    out[#out + 1] = "Chain: " .. M.fmt_chain(r.chain)
     local cost_bits = {}
     local tk = fmt_tokens(r)
     if tk then
