@@ -32,11 +32,13 @@ local fnv1a = Git.fnv1a
 -- Pure core
 -- ---------------------------------------------------------------------------
 
--- Classify one maki.fs.read error as "plain missing file" (the first-run
--- case for the persisted ledger) versus a real read failure. The host
--- renders ENOENT as "No such file or directory" (capitalised), so match
--- case-insensitively; anything else is a real error and must not be
--- mistaken for a fresh ledger.
+-- Classify a host error text as "plain missing file" versus a real
+-- failure. The host renders ENOENT as "No such file or directory"
+-- (capitalised), so match case-insensitively; anything else is a real error
+-- and must not be mistaken for a missing file. Shared by the persisted
+-- ledger's read path (a missing ledger is the quiet first-run case) and by
+-- the registry scan-failure branch (its missing-dir check); the two modules
+-- are versioned together.
 function M.read_error_is_missing(msg)
     local lowered = tostring(msg):lower()
     return lowered:find("not found", 1, true) ~= nil or lowered:find("no such", 1, true) ~= nil
@@ -327,12 +329,17 @@ local function persist(state, project_cwd)
     if not ok_norm or type(base_norm) ~= "string" or not dir:find(base_norm, 1, true) then
         return nil, "refusing to write outside the state dir"
     end
-    local ok, mk_err = pcall(function()
-        maki.fs.mkdir(dir, { parents = true })
+    -- The mkdir return is captured, so both the documented failure
+    -- (nil, err) and the raise path (ok == false, the error text as the
+    -- second return) are logged. Either way, the write is still attempted:
+    -- the atomic write is the authoritative gate.
+    local ok_mkdir, mk_result, mk_err = pcall(function()
+        return maki.fs.mkdir(dir, { parents = true })
     end)
-    if not ok then
+    if not ok_mkdir or mk_result == nil then
+        local err_text = mk_err or mk_result
         pcall(function()
-            maki.log.debug("specialist-subagents: mkdir ignored: " .. tostring(mk_err))
+            maki.log.debug("specialist-subagents: mkdir ignored: " .. tostring(err_text))
         end)
     end
     local entries = {}

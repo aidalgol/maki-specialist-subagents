@@ -29,6 +29,7 @@ local function req(dotted, sibling)
 end
 
 local Spec = req("specialist_subagents.spec", "./spec")
+local Ledger = req("specialist_subagents.ledger", "./ledger")
 
 local CATALOG_TTL = 5 -- seconds
 
@@ -116,9 +117,12 @@ end
 
 -- True when the error text is a Lua "attempt to yield" failure: the maki
 -- host stopped the handler mid-call because the context cannot yield
--- (local tool handlers), not because a definition is broken.
+-- (local tool handlers), not because a definition is broken. The match is
+-- intentionally case-insensitive: the documented failure text is a plain
+-- substring match, and lowercasing widens the acceptance without changing
+-- the outcome on the documented lowercase text.
 function M.is_host_yield_error(msg)
-    return type(msg) == "string" and msg:find("attempt to yield", 1, true) ~= nil
+    return type(msg) == "string" and msg:lower():find("attempt to yield", 1, true) ~= nil
 end
 
 -- Discover specialists for a project cwd. Returns (catalog, warnings, errors)
@@ -151,8 +155,11 @@ function M.discover(cwd)
             files, gerr = nil, files
         end
         if not files then
-            if gerr and (tostring(gerr):find("not found", 1, true) or tostring(gerr):find("no such", 1, true)) then
-                return -- missing dir: a normal, empty root
+            -- A missing directory is a normal, empty root, so the ledger
+            -- module's shared, case-insensitive classifier decides instead
+            -- of matching the host's error text inline.
+            if gerr and Ledger.read_error_is_missing(gerr) then
+                return
             end
             if M.is_host_yield_error(gerr) then
                 errors[#errors + 1] = root_kind

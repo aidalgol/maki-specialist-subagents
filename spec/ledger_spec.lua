@@ -293,8 +293,9 @@ local function decode(text)
 end
 
 -- One test's in-memory state dir. `files` maps absolute path -> text;
--- `writes` records successful atomic writes, and `write_error` turns the
--- write into a documented (nil, err) failure. `read_error` makes
+-- `writes` records successful atomic writes, `mkdirs` records successful
+-- mkdirs, `warnings` and `debug_logs` record the log lines, and `write_error`
+-- turns the write into a documented (nil, err) failure. `read_error` makes
 -- maki.fs.read return (nil, err) for a non-missing read failure. `mkdir_error`
 -- and `encode_error` fail the same way; `state_dir_unavailable` returns nil
 -- from maki.env.state_dir (the load_state/persist "state_dir unavailable"
@@ -305,6 +306,7 @@ local function new_env(files)
         writes = {},
         mkdirs = {},
         warnings = {},
+        debug_logs = {},
         read_error = nil,
         write_error = nil,
         encode_error = nil,
@@ -362,7 +364,9 @@ local function install_maki(env)
             warn = function(msg)
                 env.warnings[#env.warnings + 1] = msg
             end,
-            debug = function(msg) end,
+            debug = function(msg)
+                env.debug_logs[#env.debug_logs + 1] = msg
+            end,
         },
     }
 end
@@ -781,10 +785,12 @@ function TestLedger:test_find_claim_conflicts_nil_skip_is_backward_compatible()
     end
 end
 
--- read_error_is_missing classifies maki.fs.read failures: a plain missing
--- file is the first-run case (quiet fresh ledger); the host renders ENOENT
--- capitalised ("No such file or directory"), so the match is
--- case-insensitive. Anything else is a real read failure.
+-- read_error_is_missing classifies a host error text as "plain missing
+-- file" versus a real failure (shared by the persisted ledger's read path and
+-- the registry scan-failure branch): a plain missing file is the first-run
+-- case (quiet fresh ledger); the host renders ENOENT capitalised
+-- ("No such file or directory"), so the match is case-insensitive. Anything
+-- else is a real failure.
 function TestLedger:test_read_error_is_missing_matches_host_enoent_casing()
     lu.assertIsTrue(Ledger.read_error_is_missing("No such file or directory (os error 2)"))
     lu.assertIsTrue(Ledger.read_error_is_missing("no such file or directory"))
@@ -900,7 +906,8 @@ function TestLedger:test_persist_encode_failure_returns_an_error_without_raising
 end
 
 -- A mkdir failure (a documented (nil, err) return, never a raise) is
--- non-fatal: persist still writes.
+-- non-fatal: persist still writes, and the ignored failure is diagnosed
+-- through a debug log naming the error.
 function TestLedger:test_persist_tolerates_a_mkdir_failure()
     local env = new_env()
     env.mkdir_error = "read-only filesystem"
@@ -919,6 +926,32 @@ function TestLedger:test_persist_tolerates_a_mkdir_failure()
         lu.assertNil(err)
         lu.assertEquals(#env.mkdirs, 0, "the failed mkdir never appended")
         lu.assertEquals(#env.writes, 1, "the write still happens")
+        lu.assertEquals(#env.debug_logs, 1, "the ignored mkdir failure is logged")
+        lu.assertStrContains(env.debug_logs[1], "mkdir ignored")
+        lu.assertStrContains(env.debug_logs[1], "read-only filesystem")
+    end)
+end
+
+-- A successful mkdir logs nothing: the debug line is a failure diagnostic,
+-- not a per-persist noise line.
+function TestLedger:test_persist_successful_mkdir_logs_nothing()
+    local env = new_env()
+    with_maki(env, function()
+        local state = Ledger.new_state()
+        Ledger.record(state, {
+            specialist = "r",
+            path = "a.lua",
+            fingerprint = "fp",
+            context = "ctx",
+            verdict = "approve",
+            ts = 1,
+        })
+        local ok, err = Ledger.persist(state, CWD)
+        lu.assertTrue(ok)
+        lu.assertNil(err)
+        lu.assertEquals(#env.mkdirs, 1, "the mkdir succeeded")
+        lu.assertEquals(#env.writes, 1, "the write still happens")
+        lu.assertEquals(#env.debug_logs, 0, "a successful mkdir does not log")
     end)
 end
 

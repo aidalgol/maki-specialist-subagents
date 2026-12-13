@@ -172,6 +172,12 @@ function TestRegistry:test_is_host_yield_error_accepts_both_boundary_texts()
     lu.assertTrue(Registry.is_host_yield_error("attempt to yield across a C-call boundary"))
 end
 
+-- The documented yield failure text is a plain substring match; the
+-- classifier lowercases, so a capitalised rendering is accepted too.
+function TestRegistry:test_is_host_yield_error_accepts_capitalised_boundary_text()
+    lu.assertTrue(Registry.is_host_yield_error("Attempt to yield across metamethod/C-call boundary"))
+end
+
 -- Negative case: the classifier must not over-match. A nil or a plain
 -- denial is a real scan error, and treating it as a host limitation would
 -- mask a genuine failure behind "not a broken definition".
@@ -286,6 +292,28 @@ end
 function TestRegistry:test_discover_missing_global_root_stays_quiet()
     local files = { [PROJECT_LUA .. "/proj_only.lua"] = def("proj-only", "review", "Project") }
     with_host(files, { [GLOBAL_LUA] = "no such file or directory (os error 2)" }, function()
+        local catalog, _, errors = Registry.discover(CWD)
+        lu.assertEquals(#errors, 0, "a missing root is not an error")
+        lu.assertNotNil(catalog["proj-only"], "the project root still loads")
+    end)
+end
+
+-- The host can render ENOENT capitalised; the missing-dir classifier is
+-- case-insensitive, so this is the same quiet, empty-root case.
+function TestRegistry:test_discover_missing_global_root_stays_quiet_capitalised()
+    local files = { [PROJECT_LUA .. "/proj_only.lua"] = def("proj-only", "review", "Project") }
+    with_host(files, { [GLOBAL_LUA] = "No such file or directory (os error 2)" }, function()
+        local catalog, _, errors = Registry.discover(CWD)
+        lu.assertEquals(#errors, 0, "a missing root is not an error")
+        lu.assertNotNil(catalog["proj-only"], "the project root still loads")
+    end)
+end
+
+-- The shared classifier also matches "not found"; a missing root rendered
+-- that way stays the quiet, empty-root case.
+function TestRegistry:test_discover_missing_global_root_stays_quiet_not_found_variant()
+    local files = { [PROJECT_LUA .. "/proj_only.lua"] = def("proj-only", "review", "Project") }
+    with_host(files, { [GLOBAL_LUA] = "Directory not found (os error 2)" }, function()
         local catalog, _, errors = Registry.discover(CWD)
         lu.assertEquals(#errors, 0, "a missing root is not an error")
         lu.assertNotNil(catalog["proj-only"], "the project root still loads")
