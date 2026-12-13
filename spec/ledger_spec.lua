@@ -13,6 +13,8 @@ local lu = require("luaunit")
 local TestLedger = {}
 local Ledger = require("specialist_subagents.ledger")
 local Git = require("specialist_subagents.git")
+local FakeFs = require("fake_fs")
+local normalize, joinpath = FakeFs.normalize, FakeFs.joinpath
 
 -- Fake host layout for the persistence choke point. The state root is
 -- state_dir()/specialists/<fnv1a(project cwd)> (the pure Git hash), and the
@@ -21,38 +23,6 @@ local STATE_DIR = "/home/tester/.local/state/maki"
 local CWD = "/work/proj"
 local STATE_ROOT = STATE_DIR .. "/specialists/" .. Git.fnv1a(CWD)
 local LEDGER_PATH = STATE_ROOT .. "/ledger.json"
-
--- Purely string-based, like maki.fs.normalize ("does not touch the
--- filesystem"). The fake paths are absolute, so this only collapses `.` and
--- `..` segments.
-local function normalize(path)
-    local parts = {}
-    for seg in tostring(path):gmatch("[^/]+") do
-        if seg == ".." then
-            if #parts > 0 then
-                table.remove(parts)
-            end
-        elseif seg ~= "." then
-            parts[#parts + 1] = seg
-        end
-    end
-    return "/" .. table.concat(parts, "/")
-end
-
-local function joinpath(...)
-    local parts = {}
-    for i = 1, select("#", ...) do
-        local seg = select(i, ...)
-        if type(seg) == "string" and seg ~= "" then
-            if #parts > 0 then
-                seg = seg:gsub("^/+", "")
-            end
-            seg = seg:gsub("/+$", "")
-            parts[#parts + 1] = seg
-        end
-    end
-    return table.concat(parts, "/")
-end
 
 -- A minimal JSON codec for the stub: encode a Lua table, decode it back.
 -- Only what the ledger writes is needed, so the array/object split is the

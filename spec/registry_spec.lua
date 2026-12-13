@@ -15,6 +15,8 @@ local lu = require("luaunit")
 
 local TestRegistry = {}
 local Registry = require("specialist_subagents.registry")
+local FakeFs = require("fake_fs")
+local normalize, joinpath = FakeFs.normalize, FakeFs.joinpath
 
 -- A fake host layout. The stub provides only documented maki behavior:
 -- ordinary fallible calls return (nil, err) pairs ("Fallible operations
@@ -31,38 +33,6 @@ local GLOBAL_LUA = GLOBAL_CFG .. "/lua/specialists"
 local GLOBAL_BODIES = GLOBAL_CFG .. "/specialists"
 local PROJECT_LUA = PROJECT_CFG .. "/lua/specialists"
 local PROJECT_BODIES = PROJECT_CFG .. "/specialists"
-
--- Purely string-based, like maki.fs.normalize ("does not touch the
--- filesystem"). The fake paths are absolute, so this only collapses `.` and
--- `..` segments.
-local function normalize(path)
-    local parts = {}
-    for seg in tostring(path):gmatch("[^/]+") do
-        if seg == ".." then
-            if #parts > 0 then
-                table.remove(parts)
-            end
-        elseif seg ~= "." then
-            parts[#parts + 1] = seg
-        end
-    end
-    return "/" .. table.concat(parts, "/")
-end
-
-local function joinpath(...)
-    local parts = {}
-    for i = 1, select("#", ...) do
-        local seg = select(i, ...)
-        if type(seg) == "string" and seg ~= "" then
-            if #parts > 0 then
-                seg = seg:gsub("^/+", "")
-            end
-            seg = seg:gsub("/+$", "")
-            parts[#parts + 1] = seg
-        end
-    end
-    return table.concat(parts, "/")
-end
 
 -- Build the stub host. `files` maps absolute path -> text; `glob_fail` maps
 -- a scan root -> the error text maki.fs.glob reports for that root. The
