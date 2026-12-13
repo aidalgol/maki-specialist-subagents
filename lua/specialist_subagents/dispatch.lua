@@ -513,6 +513,32 @@ function M._review_path_in_root(cwd, abs)
     return rel
 end
 
+-- Shared diff-section assembly for the snapshots: caps each file's diff at
+-- 20000 bytes (with a trailing notice when it was truncated), emits a
+-- `--- <path> ---` section while the running total stays within 60000 bytes,
+-- and appends the truncation notice when the total exceeded it. `records` is
+-- a list of { path = <rel path>, diff = <text> }; an unreadable file's record
+-- is simply omitted by the caller.
+local function compose_diff_text(records)
+    local diff_parts = {}
+    local total = 0
+    for _, r in ipairs(records) do
+        local diff = r.diff or ""
+        if #diff > 20000 then
+            diff = diff:sub(1, 20000) .. "\n... (truncated)"
+        end
+        total = total + #diff
+        if total <= 60000 then
+            diff_parts[#diff_parts + 1] = "--- " .. r.path .. " ---\n" .. diff
+        end
+    end
+    local diff_text = table.concat(diff_parts, "\n")
+    if total > 60000 then
+        diff_text = diff_text .. "\n... (diff truncated at 60000 bytes)"
+    end
+    return diff_text, total
+end
+
 -- Snapshot for basis = "files": explicit model-supplied paths/globs resolved
 -- against the working tree via maki.fs.glob (gitignore-respecting), not a
 -- filter over the git-changed set. Every path is containment-checked and the
@@ -566,11 +592,10 @@ local function files_snapshot(cwd, scope)
         warnings[#warnings + 1] = msg
     end
 
-    -- fingerprints hash on-disk content; diff text mirrors changed_snapshot's
-    -- fallback caps (per-file 20000, total 60000) with `--- path ---` headers
-    local diff_parts = {}
-    local total = 0
+    -- Fingerprints hash on-disk content; the diff text is assembled through
+    -- the shared snapshot cap (per-file 20000, total 60000).
     local kept = {}
+    local records = {}
     for _, f in ipairs(files) do
         local ok_read, content = pcall(function()
             return maki.fs.read(f.abs)
@@ -578,21 +603,11 @@ local function files_snapshot(cwd, scope)
         if not ok_read or type(content) ~= "string" then
             warnings[#warnings + 1] = "unreadable file skipped: " .. f.path
         else
-            local diff = content:sub(1, 20000)
-            if #content > 20000 then
-                diff = diff .. "\n... (truncated)"
-            end
-            total = total + #diff
-            if total <= 60000 then
-                diff_parts[#diff_parts + 1] = "--- " .. f.path .. " ---\n" .. diff
-            end
             kept[#kept + 1] = { path = f.path, fingerprint = Git.fnv1a(content), untracked = true }
+            records[#records + 1] = { path = f.path, diff = content }
         end
     end
-    local diff_text = table.concat(diff_parts, "\n")
-    if total > 60000 then
-        diff_text = diff_text .. "\n... (diff truncated at 60000 bytes)"
-    end
+    local diff_text = compose_diff_text(records)
     return {
         base_oid = nil,
         git = false,
@@ -615,8 +630,7 @@ local function changed_snapshot(cwd, scope)
         return files_snapshot(cwd, scope)
     end
     local snap = Git.changed_snapshot(cwd, nil)
-    local diff_parts = {}
-    local total = 0
+    local records = {}
     for _, f in ipairs(snap.files) do
         local diff
         if snap.git and snap.base_oid and not f.untracked then
@@ -641,19 +655,9 @@ local function changed_snapshot(cwd, scope)
             end
             diff = content and content:sub(1, 8000) or "(unreadable)"
         end
-        diff = diff or ""
-        if #diff > 20000 then
-            diff = diff:sub(1, 20000) .. "\n... (truncated)"
-        end
-        total = total + #diff
-        if total <= 60000 then
-            diff_parts[#diff_parts + 1] = "--- " .. f.path .. " ---\n" .. diff
-        end
+        records[#records + 1] = { path = f.path, diff = diff }
     end
-    snap.diff_text = table.concat(diff_parts, "\n")
-    if total > 60000 then
-        snap.diff_text = snap.diff_text .. "\n... (diff truncated at 60000 bytes)"
-    end
+    snap.diff_text = compose_diff_text(records)
     return snap, nil
 end
 
