@@ -22,7 +22,7 @@ the report's coverage table to show every changed file passing, with no
 ledger.
 
 - `lua-code-reviewer` — Lua: handler error propagation, permission
-  declarations, maki API use (`lua/**/*.lua`, `spec/**/*.lua`).
+  declarations, maki API use, code duplication (`lua/**/*.lua`, `spec/**/*.lua`).
 - `security-engineer` — the plugin's privileged surface: trust boundaries,
   privilege grants, argv/path/state injection, budgets.
 - `technical-writer` — prose against the red-hat technical writing style
