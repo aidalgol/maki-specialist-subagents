@@ -2,17 +2,389 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- Ledger pure core: cache, LRU, join keys, iteration caps, claim overlap.
--- Persistence (load_state / persist) needs the maki host, so it is not
--- tested here: its error contract (a missing ledger is the quiet first run;
--- an unreadable or corrupt one is surfaced, never silently reset) is
--- verified by the automated live E2E suite's ledger recovery tests
--- (e2e/test_live.py; see CONTRIBUTING.md's Testing section).
+-- Ledger pure core: cache, LRU, join keys, iteration bookkeeping, claim overlap,
+-- plus persistence (load_state / persist). Persistence runs here against a
+-- documented maki stub with an in-memory state dir: its error contract (a
+-- missing ledger is the quiet first run; an unreadable or corrupt one is
+-- surfaced, never silently reset) is unit-tested.
 
 local lu = require("luaunit")
 
 local TestLedger = {}
 local Ledger = require("specialist_subagents.ledger")
+local Git = require("specialist_subagents.git")
+
+-- Fake host layout for the persistence choke point. The state root is
+-- state_dir()/specialists/<fnv1a(project cwd)> (the pure Git hash), and the
+-- ledger file sits under it.
+local STATE_DIR = "/home/tester/.local/state/maki"
+local CWD = "/work/proj"
+local STATE_ROOT = STATE_DIR .. "/specialists/" .. Git.fnv1a(CWD)
+local LEDGER_PATH = STATE_ROOT .. "/ledger.json"
+
+-- Purely string-based, like maki.fs.normalize ("does not touch the
+-- filesystem"). The fake paths are absolute, so this only collapses `.` and
+-- `..` segments.
+local function normalize(path)
+    local parts = {}
+    for seg in tostring(path):gmatch("[^/]+") do
+        if seg == ".." then
+            if #parts > 0 then
+                table.remove(parts)
+            end
+        elseif seg ~= "." then
+            parts[#parts + 1] = seg
+        end
+    end
+    return "/" .. table.concat(parts, "/")
+end
+
+local function joinpath(...)
+    local parts = {}
+    for i = 1, select("#", ...) do
+        local seg = select(i, ...)
+        if type(seg) == "string" and seg ~= "" then
+            if #parts > 0 then
+                seg = seg:gsub("^/+", "")
+            end
+            seg = seg:gsub("/+$", "")
+            parts[#parts + 1] = seg
+        end
+    end
+    return table.concat(parts, "/")
+end
+
+-- A minimal JSON codec for the stub: encode a Lua table, decode it back.
+-- Only what the ledger writes is needed, so the array/object split is the
+-- obvious one: integer-keyed 1..n tables are arrays, everything else is an
+-- object. The helpers raise on internal failure; the wrappers at the stub's
+-- boundary return (nil, err) instead, matching the documented contract.
+local function is_array(value)
+    local count, max = 0, 0
+    for key in pairs(value) do
+        if type(key) ~= "number" or key < 1 or key % 1 ~= 0 then
+            return false
+        end
+        count = count + 1
+        if key > max then
+            max = key
+        end
+    end
+    return count > 0 and count == max
+end
+
+local function json_escape(text)
+    return '"'
+        .. text:gsub('[%c\\"]', function(c)
+            if c == '"' then
+                return '\\"'
+            elseif c == "\\" then
+                return "\\\\"
+            elseif c == "\n" then
+                return "\\n"
+            elseif c == "\r" then
+                return "\\r"
+            elseif c == "\t" then
+                return "\\t"
+            end
+            return string.format("\\u%04x", c:byte())
+        end)
+        .. '"'
+end
+
+local function json_encode(value)
+    local kind = type(value)
+    if kind == "nil" then
+        return "null"
+    elseif kind == "boolean" then
+        return value and "true" or "false"
+    elseif kind == "number" then
+        return tostring(value)
+    elseif kind == "string" then
+        return json_escape(value)
+    elseif kind == "table" then
+        if is_array(value) then
+            local parts = {}
+            for i = 1, #value do
+                parts[i] = json_encode(value[i])
+            end
+            return "[" .. table.concat(parts, ",") .. "]"
+        end
+        local keys = {}
+        for key in pairs(value) do
+            keys[#keys + 1] = key
+        end
+        table.sort(keys)
+        local parts = {}
+        for _, key in ipairs(keys) do
+            parts[#parts + 1] = json_escape(tostring(key)) .. ":" .. json_encode(value[key])
+        end
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+    error("cannot encode a " .. kind .. " as JSON")
+end
+
+local function json_decode(text)
+    if type(text) ~= "string" then
+        error("expected a JSON string")
+    end
+    local pos = 1
+    local function skip()
+        while true do
+            local c = text:sub(pos, pos)
+            if c == " " or c == "\t" or c == "\r" or c == "\n" then
+                pos = pos + 1
+            else
+                return
+            end
+        end
+    end
+    local parse_value
+    local function parse_string()
+        pos = pos + 1 -- opening quote
+        local out = {}
+        while true do
+            local c = text:sub(pos, pos)
+            if c == "" then
+                error("unterminated JSON string")
+            elseif c == '"' then
+                pos = pos + 1
+                break
+            elseif c == "\\" then
+                local esc = text:sub(pos + 1, pos + 1)
+                if esc == '"' then
+                    out[#out + 1] = '"'
+                elseif esc == "\\" then
+                    out[#out + 1] = "\\"
+                elseif esc == "/" then
+                    out[#out + 1] = "/"
+                elseif esc == "n" then
+                    out[#out + 1] = "\n"
+                elseif esc == "r" then
+                    out[#out + 1] = "\r"
+                elseif esc == "t" then
+                    out[#out + 1] = "\t"
+                elseif esc == "b" then
+                    out[#out + 1] = "\b"
+                elseif esc == "f" then
+                    out[#out + 1] = "\f"
+                elseif esc == "u" then
+                    local hex = text:sub(pos + 2, pos + 5)
+                    out[#out + 1] = string.char(tonumber(hex, 16) % 256)
+                    pos = pos + 4
+                else
+                    error("bad JSON escape")
+                end
+                pos = pos + 2
+            else
+                out[#out + 1] = c
+                pos = pos + 1
+            end
+        end
+        return table.concat(out)
+    end
+    parse_value = function()
+        skip()
+        local c = text:sub(pos, pos)
+        if c == '"' then
+            return parse_string()
+        elseif c == "{" then
+            pos = pos + 1
+            local obj = {}
+            skip()
+            if text:sub(pos, pos) == "}" then
+                pos = pos + 1
+                return obj
+            end
+            while true do
+                skip()
+                if text:sub(pos, pos) ~= '"' then
+                    error("expected a JSON object key")
+                end
+                local key = parse_string()
+                skip()
+                if text:sub(pos, pos) ~= ":" then
+                    error("expected ':' after a JSON key")
+                end
+                pos = pos + 1
+                obj[key] = parse_value()
+                skip()
+                local sep = text:sub(pos, pos)
+                if sep == "," then
+                    pos = pos + 1
+                elseif sep == "}" then
+                    pos = pos + 1
+                    break
+                else
+                    error("expected ',' or '}' in a JSON object")
+                end
+            end
+            return obj
+        elseif c == "[" then
+            pos = pos + 1
+            local arr = {}
+            skip()
+            if text:sub(pos, pos) == "]" then
+                pos = pos + 1
+                return arr
+            end
+            while true do
+                arr[#arr + 1] = parse_value()
+                skip()
+                local sep = text:sub(pos, pos)
+                if sep == "," then
+                    pos = pos + 1
+                elseif sep == "]" then
+                    pos = pos + 1
+                    break
+                else
+                    error("expected ',' or ']' in a JSON array")
+                end
+            end
+            return arr
+        elseif text:sub(pos, pos + 3) == "true" then
+            pos = pos + 4
+            return true
+        elseif text:sub(pos, pos + 4) == "false" then
+            pos = pos + 5
+            return false
+        elseif text:sub(pos, pos + 3) == "null" then
+            pos = pos + 4
+            return nil
+        end
+        local rest = text:sub(pos)
+        local num = rest:match("^-?%d+%.?%d*[eE]?[-+]?%d*")
+        if not num then
+            error("invalid JSON at byte " .. pos)
+        end
+        pos = pos + #num
+        return tonumber(num)
+    end
+    local value = parse_value()
+    skip()
+    if pos <= #text then
+        error("trailing data after JSON value")
+    end
+    return value
+end
+
+-- Documented contract: encode/decode return (value, err) pairs and never
+-- raise, so the raising helpers above are wrapped at the stub's boundary.
+local function encode(env, value)
+    local ok, out = pcall(json_encode, value)
+    if not ok then
+        return nil, tostring(out)
+    end
+    if env.encode_error then
+        return nil, env.encode_error
+    end
+    return out, nil
+end
+
+local function decode(text)
+    if type(text) ~= "string" then
+        return nil, "expected a JSON string"
+    end
+    local ok, value = pcall(json_decode, text)
+    if not ok then
+        return nil, tostring(value)
+    end
+    return value, nil
+end
+
+-- One test's in-memory state dir. `files` maps absolute path -> text;
+-- `writes` records successful atomic writes, and `write_error` turns the
+-- write into a documented (nil, err) failure. `read_error` makes
+-- maki.fs.read return (nil, err) for a non-missing read failure. `mkdir_error`
+-- and `encode_error` fail the same way; `state_dir_unavailable` returns nil
+-- from maki.env.state_dir (the load_state/persist "state_dir unavailable"
+-- branch).
+local function new_env(files)
+    return {
+        files = files or {},
+        writes = {},
+        mkdirs = {},
+        warnings = {},
+        read_error = nil,
+        write_error = nil,
+        encode_error = nil,
+        mkdir_error = nil,
+        state_dir_unavailable = false,
+    }
+end
+
+local function install_maki(env)
+    return {
+        env = {
+            state_dir = function()
+                if env.state_dir_unavailable then
+                    return nil
+                end
+                return STATE_DIR
+            end,
+        },
+        fs = {
+            joinpath = joinpath,
+            normalize = normalize,
+            read = function(path)
+                if env.read_error then
+                    return nil, env.read_error
+                end
+                local text = env.files[path]
+                if text ~= nil then
+                    return text, nil
+                end
+                return nil, "No such file or directory (os error 2)"
+            end,
+            atomic_write = function(path, content)
+                if env.write_error then
+                    return nil, env.write_error
+                end
+                env.writes[#env.writes + 1] = { path = path, content = content }
+                env.files[path] = content
+                return true, nil
+            end,
+            mkdir = function(path)
+                if env.mkdir_error then
+                    return nil, env.mkdir_error
+                end
+                env.mkdirs[#env.mkdirs + 1] = path
+                return true, nil
+            end,
+        },
+        json = {
+            encode = function(value)
+                return encode(env, value)
+            end,
+            decode = decode,
+        },
+        log = {
+            warn = function(msg)
+                env.warnings[#env.warnings + 1] = msg
+            end,
+            debug = function(msg) end,
+        },
+    }
+end
+
+-- Run fn with the stub host installed, then restore the hostless global.
+local function with_maki(env, fn)
+    local saved = _G.maki
+    _G.maki = install_maki(env)
+    local ok, err = pcall(fn)
+    _G.maki = saved
+    if not ok then
+        error(err, 0)
+    end
+end
+
+function TestLedger:setUp()
+    _G.maki = nil
+end
+
+function TestLedger:tearDown()
+    _G.maki = nil
+end
 
 function TestLedger:test_scope_key_order_independent()
     lu.assertEquals(Ledger.scope_key({ "b.lua", "a.lua" }), Ledger.scope_key({ "a.lua", "b.lua" }))
@@ -195,7 +567,7 @@ function TestLedger:test_lookup_requires_context_and_fingerprint_match()
     )
 end
 
--- Legacy rows (context == nil, e.g. persisted before the context-keyed
+-- Legacy rows (context == nil, for example rows persisted before the context-keyed
 -- schema) never satisfy a context-bearing lookup and never raise: the cache
 -- cold-starts once across the schema change.
 function TestLedger:test_legacy_entries_never_hit_context_lookups()
@@ -426,6 +798,196 @@ function TestLedger:test_read_error_is_missing_rejects_real_read_failures()
     lu.assertIsFalse(Ledger.read_error_is_missing("file exceeds the 1048576-byte read limit"))
     lu.assertIsFalse(Ledger.read_error_is_missing(""))
     lu.assertIsFalse(Ledger.read_error_is_missing(nil))
+end
+
+-- ---------------------------------------------------------------------------
+-- Persistence (load_state / persist), against a documented maki stub
+-- ---------------------------------------------------------------------------
+
+-- Garbage JSON is a real load failure: warn, never silently reset.
+function TestLedger:test_load_state_discards_garbage_json_with_a_warning()
+    local env = new_env({ [LEDGER_PATH] = "{ this is not json" })
+    with_maki(env, function()
+        local state = Ledger.load_state(CWD)
+        lu.assertEquals(#state.order, 0)
+        lu.assertNil(next(state.entries))
+        lu.assertEquals(#env.warnings, 1)
+        lu.assertStrContains(env.warnings[1], "persisted ledger discarded")
+        lu.assertStrContains(env.warnings[1], CWD)
+    end)
+end
+
+-- Decodable JSON with no entries table is the same unexpected-shape failure.
+function TestLedger:test_load_state_discards_an_unexpected_shape_with_a_warning()
+    local env = new_env({ [LEDGER_PATH] = '{"version":1}' })
+    with_maki(env, function()
+        local state = Ledger.load_state(CWD)
+        lu.assertEquals(#state.order, 0)
+        lu.assertEquals(#env.warnings, 1)
+        lu.assertStrContains(env.warnings[1], "persisted ledger discarded")
+        lu.assertStrContains(env.warnings[1], "unexpected shape")
+    end)
+end
+
+-- No ledger file yet is the quiet first run.
+function TestLedger:test_load_state_missing_file_is_quiet()
+    local env = new_env()
+    with_maki(env, function()
+        local state = Ledger.load_state(CWD)
+        lu.assertEquals(#state.order, 0)
+        lu.assertEquals(#env.warnings, 0, "a first run is not a warning")
+    end)
+end
+
+-- A real read failure is surfaced with a warning, never mistaken for a fresh
+-- ledger.
+function TestLedger:test_load_state_unreadable_file_is_surfaced()
+    local env = new_env()
+    env.read_error = "Permission denied (os error 13)"
+    with_maki(env, function()
+        local state = Ledger.load_state(CWD)
+        lu.assertEquals(#state.order, 0)
+        lu.assertEquals(#env.warnings, 1)
+        lu.assertStrContains(env.warnings[1], "persisted ledger discarded")
+        lu.assertStrContains(env.warnings[1], "Permission denied")
+    end)
+end
+
+-- A failed atomic_write returns (nil, err) from persist; the ledger cache is
+-- not a hard failure, so it must never raise.
+function TestLedger:test_persist_unwritable_target_returns_an_error_without_raising()
+    local env = new_env()
+    env.write_error = "No space left on device"
+    with_maki(env, function()
+        local state = Ledger.new_state()
+        Ledger.record(state, {
+            specialist = "r",
+            path = "a.lua",
+            fingerprint = "fp",
+            context = "ctx",
+            verdict = "approve",
+            ts = 1,
+        })
+        local ok, result, err = pcall(Ledger.persist, state, CWD)
+        lu.assertTrue(ok, "persist never raises")
+        lu.assertNil(result, "a failed write is reported as (nil, err)")
+        lu.assertStrContains(err, "No space left on device")
+        lu.assertEquals(#env.writes, 0)
+    end)
+end
+
+-- An encode failure is surfaced, never raised: persist reports it the same
+-- way it reports a write failure.
+function TestLedger:test_persist_encode_failure_returns_an_error_without_raising()
+    local env = new_env()
+    env.encode_error = "cannot encode"
+    with_maki(env, function()
+        local state = Ledger.new_state()
+        Ledger.record(state, {
+            specialist = "r",
+            path = "a.lua",
+            fingerprint = "fp",
+            context = "ctx",
+            verdict = "approve",
+            ts = 1,
+        })
+        local ok_call, result, err = pcall(Ledger.persist, state, CWD)
+        lu.assertTrue(ok_call, "persist never raises")
+        lu.assertNil(result)
+        lu.assertStrContains(err, "cannot encode")
+        lu.assertEquals(#env.writes, 0)
+    end)
+end
+
+-- A mkdir failure (a documented (nil, err) return, never a raise) is
+-- non-fatal: persist still writes.
+function TestLedger:test_persist_tolerates_a_mkdir_failure()
+    local env = new_env()
+    env.mkdir_error = "read-only filesystem"
+    with_maki(env, function()
+        local state = Ledger.new_state()
+        Ledger.record(state, {
+            specialist = "r",
+            path = "a.lua",
+            fingerprint = "fp",
+            context = "ctx",
+            verdict = "approve",
+            ts = 1,
+        })
+        local ok, err = Ledger.persist(state, CWD)
+        lu.assertTrue(ok)
+        lu.assertNil(err)
+        lu.assertEquals(#env.mkdirs, 0, "the failed mkdir never appended")
+        lu.assertEquals(#env.writes, 1, "the write still happens")
+    end)
+end
+
+-- An unavailable state dir: persist refuses cleanly (never raises, never
+-- writes) and load_state degrades to a quiet fresh state with a warning.
+function TestLedger:test_state_dir_unavailable_refuses_persist_and_degrades_load()
+    local env = new_env()
+    env.state_dir_unavailable = true
+    with_maki(env, function()
+        local state = Ledger.new_state()
+        Ledger.record(state, {
+            specialist = "r",
+            path = "a.lua",
+            fingerprint = "fp",
+            context = "ctx",
+            verdict = "approve",
+            ts = 1,
+        })
+        local ok_call, result, err = pcall(Ledger.persist, state, CWD)
+        lu.assertTrue(ok_call, "persist never raises")
+        lu.assertNil(result)
+        lu.assertStrContains(err, "state_dir unavailable")
+        lu.assertEquals(#env.writes, 0, "nothing is written without a state dir")
+
+        local loaded = Ledger.load_state(CWD)
+        lu.assertEquals(#loaded.order, 0)
+        lu.assertEquals(#env.warnings, 1)
+        lu.assertStrContains(env.warnings[1], "persisted ledger discarded")
+        lu.assertStrContains(env.warnings[1], "state_dir unavailable")
+    end)
+end
+
+-- Persist after record writes JSON that a fresh load_state decodes back into
+-- the same entries.
+function TestLedger:test_persist_then_load_state_round_trips_entries()
+    local env = new_env()
+    with_maki(env, function()
+        local state = Ledger.new_state()
+        Ledger.record(state, {
+            specialist = "r",
+            path = "a.lua",
+            fingerprint = "fp1",
+            context = "ctx-1",
+            verdict = "request-changes",
+            findings = { { text = "fix x" } },
+            summary = "needs work",
+            raw = "RAW VALID",
+            ts = 42,
+        })
+
+        local ok, err = Ledger.persist(state, CWD)
+        lu.assertTrue(ok)
+        lu.assertNil(err)
+        lu.assertEquals(#env.writes, 1)
+        lu.assertEquals(env.writes[1].path, LEDGER_PATH)
+        lu.assertEquals(#env.mkdirs, 1)
+        lu.assertEquals(env.mkdirs[1], STATE_ROOT)
+
+        local loaded = Ledger.load_state(CWD)
+        lu.assertEquals(#env.warnings, 0)
+        lu.assertEquals(#loaded.order, 1)
+        local hit = Ledger.lookup(loaded, "r", "a.lua", "fp1", "ctx-1")
+        lu.assertNotNil(hit)
+        lu.assertEquals(hit.verdict, "request-changes")
+        lu.assertEquals(hit.summary, "needs work")
+        lu.assertEquals(hit.raw, "RAW VALID")
+        lu.assertEquals(hit.ts, 42)
+        lu.assertEquals(hit.findings[1].text, "fix x")
+    end)
 end
 
 return TestLedger

@@ -52,12 +52,13 @@ Run with the command `just test`.
 
 ### End-to-end suite
 
-The `e2e/` directory holds a bats suite that drives the `maki` CLI headlessly
-(`maki -p`) against a fixture repository. It covers the headless behaviors:
-plugin load and specialist discovery, review fan-outs and the review cache,
-task dispatch, in-flight joins, background gating, path claims, ledger
-corruption handling, and purge on raise. The behaviors that need a live TUI
-session are listed under [Manual test list](#manual-test-list).
+The `e2e/` directory holds a bats suite that drives the `maki` CLI
+headlessly against a fixture repository. It covers plugin tool registration,
+review fan-outs and the review cache, task dispatch, in-flight joins, path
+claims, and purge on raise. Background refusal and ledger corruption handling
+are unit tests now (`spec/dispatch_spec.lua`, `spec/ledger_spec.lua`), not e2e
+cases. The behaviors that need a live TUI session are listed under [Manual
+test list](#manual-test-list).
 
 Every test builds its own fixture repository in a temporary directory: one
 committed source file plus a small working-tree change, the plugin core
@@ -65,8 +66,8 @@ vendored into the fixture's `.maki/`, and minimal specialist definitions
 written for the suite. The XDG state, config, and data directories point into
 the temporary directory as well, so a run never touches real state.
 
-The suite runs live model turns, which must be specified by the environment
-variable `E2E_MODEL`.
+The suite runs live model turns (except the model-free `e2e/load.bats`);
+the model is specified by the environment variable `E2E_MODEL`.
 
 Run the whole suite with the command `just e2e MODEL_ID`, one file
 with `E2E_MODEL=MODEL_ID bats e2e/review-cache.bats`, or one test with
@@ -104,7 +105,7 @@ call in the specialist permission relay.`, visible in the specialist's
    transcript tab under `/tasks` or in its final report.
 4. Repeat with a fresh dispatch and do not answer: after ~55 s the window
    times out on its own, the hints clear, and the call is denied with the
-   `relay timed out` guidance.
+   `The specialist permission relay timed out (no user answer).` guidance.
 
 Note: s (`allow for this specialist`) caches the decision for that
 specialist session only.
@@ -140,8 +141,8 @@ Look for:
    background task starts. The dispatch completes promptly instead of hanging. Verify the outcome in
    the log; if Maki cannot deliver the aggregate report, the plugin logs the failure.
 
-Variant (`strict_claims`): add `strict_claims = true` to the `setup({ ... })`
-call in `.maki/init.lua`, `/reload`, and re-run the background dispatch above.
+Variant (`strict_claims`): add a `setup({ strict_claims = true })` call to
+`.maki/init.lua`, `/reload`, and re-run the background dispatch above.
 While the re-run dispatch (bg-1) is still running, type:
 
 ```text
@@ -151,8 +152,9 @@ Use delegate to dispatch a task to test-engineer with claims = ["lua/**"] and th
 The call returns immediately without opening a session, with an error starting
 `strict_claims:`. Set the option back to `false` and `/reload`.
 
-Note: headless is automated. `maki -p` refuses `background = true` because
-the plugin gates on a live session, even with `--background-timeout`.
+Note: headless refusal is unit-tested in `spec/dispatch_spec.lua`. `maki -p`
+refuses `background = true` because the plugin gates on a live session and
+the task UI.
 
 #### Nested delegation
 
@@ -212,31 +214,12 @@ Expected (target behavior, not yet met by this repo): the `delegate` call
 fails immediately with `error: broken specialist definitions:`, followed by a
 line indented by two spaces that starts `- project specialists scan failed:`, and _not_ with
 `- (none discovered; check .maki/lua/specialists/)`.
-Today the read-denial case degrades to `- (none discovered; check .maki/lua/specialists/)`.
+Today the prompt hint degrades to `- (none discovered; check .maki/lua/specialists/)`.
 
 Cleanup: `chmod 755 .maki/lua/specialists`.
 
-Note: the e2e suite automates the corrupted-tree variant, which does fail
-closed; the read-denial case is checked when that gap is fixed.
-
-#### Message fallback
-
-Setup: `allow_background = true` (default); a live TUI session.
-
-Prompt to type (same long-brief background dispatch as in Background dispatch
-flow):
-
-```text
-Use delegate with background = true to dispatch a task to test-engineer with the brief: "Read STYLE.md, justfile, and spec/run.lua, then summarize the test setup in three sentences."
-```
-
-Steps:
-
-1. While it runs, open `/tasks` and stop the test-engineer task from its tab;
-2. Type `Use delegate with action = "message", dispatch = "bg-1", text = "Are you there?"`.
-
-Look for: the result row for the message reports `send failed; queued via task notify`. The
-message was queued through the task-notify channel instead of failing silently.
+Note: the fail-closed branch is unit-tested (discovery scan error,
+`spec/registry_spec.lua`); the read-denial chmod case remains manual.
 
 #### Compaction deferral
 
@@ -250,8 +233,8 @@ Steps:
 
 1. While the background dispatch is running, let the parent chat session
    compact automatically. Do not trigger the manual `/compact` command here.
-2. Repeat with `defer_compact = false` set in the `setup({ ... })` call in
-   `.maki/init.lua` (`/reload` first).
+2. Repeat with `defer_compact = false` in a `setup({ defer_compact = false })`
+   call in `.maki/init.lua` (`/reload` first).
 
 Expected: the automatic compaction is deferred once, then resumes; with
 `defer_compact = false`, no defer happens. After `action = "message"` delivers
