@@ -16,8 +16,7 @@ local M = {
     -- the gather fan-out; maki.async.join is unusable here, its workers die at
     -- maki.async.run's 60-second cap).
     max_active = 6,
-    -- Specialist dispatches allowed per delegate tool call (every target in a
-    -- `targets` list counts).
+    -- Specialist dispatches allowed per delegate tool call.
     per_turn_budget = 16,
     -- How deep a review invocation may nest (review chains terminate by
     -- construction: review-only types are leaves without a delegate tool).

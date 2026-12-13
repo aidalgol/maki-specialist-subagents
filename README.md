@@ -424,7 +424,7 @@ machinery.
 -- optional, from ~/.config/maki/init.lua
 require("specialist_subagents").setup({
   max_active = 6,          -- concurrent specialist sessions
-  per_turn_budget = 16,    -- delegations per tool call (every target counts)
+  per_turn_budget = 16,    -- delegations per tool call
   review_max_depth = 2,    -- nested review depth cap
   iteration_cap = 3,       -- fix<->re-review rounds per (implementer, reviewer, scope)
   strict_claims = false,   -- reject overlapping path claims instead of warning

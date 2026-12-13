@@ -233,7 +233,9 @@ can live within:
 - **Budgets.** Defaults: `max_active` 6 concurrent sessions per fan-out,
   `per_turn_budget` 16 dispatches per call, review nesting depth 2, and a
   fix-to-re-review iteration cap of 3. Every budget is enforced in the
-  dispatch handler, never in prompt text.
+  dispatch handler, never in prompt text. A target that refuses at spec
+  resolution or policy check never consumes a count; every target that
+  reaches the budget check consumes one.
 - **Nested delegation is review-only.** `kind = "task"` dispatches are
   main-only. Cross-discipline routing (which specialist changes which files)
   is the orchestrator's job: fan out over `targets`. A specialist that finds
@@ -241,7 +243,11 @@ can live within:
   delegated specialist may only have its own changes reviewed.
 - **Background dispatches.** `background = true` returns a receipt
   immediately; the aggregated report arrives as a message when the fan-out
-  completes. Main-only.
+  completes. Main-only and refused without a task UI (no session to wake, for
+  example under `maki -p`) or when background dispatches are disabled;
+  dispatch synchronously instead. Targets refused at validation never open a
+  session and never count toward the run's budget; they appear in the
+  receipt as refusal rows.
 - **In-flight actions.** While a dispatch runs, `action` operates on its
   specialists instead of dispatching new work: `action = "status"` lists
   the in-flight dispatches from this session (read-only, allowed from any

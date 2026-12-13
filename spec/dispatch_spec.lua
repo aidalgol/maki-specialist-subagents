@@ -892,14 +892,13 @@ function TestDispatch:test_broken_catalog_fails_closed_through_registry()
     lu.assertEquals(gwarnings, { "w" }, "the catalog's warnings ride along with the error")
 end
 
--- The per-run `call` tables. Pure. `background_call` seeds the background
--- budget with the validation pass's refusal count (a target is never
--- counted twice) and carries the parent chat session id; `inherited_call`
--- propagates only `bg_session` from the parent call -- the nested budget
--- restarts at 0.
+-- The per-run `call` tables. Pure. `background_call` is a plain constructor:
+-- it carries `used` verbatim (whatever the caller passes -- the background
+-- path passes the `background_plan` start of 0) plus the parent chat session
+-- id; `inherited_call` propagates only `bg_session` from the parent call --
+-- the nested budget restarts at 0.
 function TestDispatch:test_background_call_carries_used_verbatim_and_the_bg_session()
-    local refused = { { specialist = "a" }, { specialist = "b" }, { specialist = "c" } }
-    local call = Dispatch.background_call("/proj", #refused, "sess-D9")
+    local call = Dispatch.background_call("/proj", 3, "sess-D9")
     lu.assertEquals(call, { cwd = "/proj", used = 3, bg_session = "sess-D9" })
 end
 
@@ -909,6 +908,166 @@ function TestDispatch:test_background_call_allows_a_nil_bg_session()
     lu.assertEquals(call.cwd, "/proj")
     lu.assertEquals(call.used, 0)
     lu.assertEquals(call.bg_session, nil)
+end
+
+function TestDispatch:test_background_plan_keeps_validation_refusals_out_of_the_run_budget()
+    -- Regression for the bug where the spawned run's budget was seeded with
+    -- the validation pass's refusal count. `background_plan` pre-filters a
+    -- background fan-out: a validation refusal never reached the run, so it
+    -- must not narrow the run's budget, and the run starts its own count at 0
+    -- with each pending target counting once, fresh, there.
+    local Registry = require("specialist_subagents.registry")
+    local Config = require("specialist_subagents.config")
+    local saved_get = Registry.get
+    local saved_budget = Config.per_turn_budget
+    local saved_strict = Config.strict_claims
+    local specs = {
+        v1 = { name = "v1", type = "review" },
+        v2 = { name = "v2", type = "review" },
+        v3 = { name = "v3", type = "review" },
+        v4 = { name = "v4", type = "review" },
+        v5 = { name = "v5", type = "review" },
+        v6 = { name = "v6", type = "review" },
+        v7 = { name = "v7", type = "review" },
+        v8 = { name = "v8", type = "review" },
+        impl = { name = "impl", type = "implementation" },
+    }
+    Registry.get = function(_, name)
+        return specs[name]
+    end
+    local ok, err = pcall(function()
+        local main = { name = "main", chain = {} }
+        local function target(name, extra)
+            local t = { specialist = name, brief = "b", claims = {}, scope = { files = {} } }
+            for k, v in pairs(extra or {}) do
+                t[k] = v
+            end
+            return t
+        end
+
+        -- The bug's exact example: 10 unknown specialists plus 8 valid
+        -- targets under a budget of 16. Unknown names are refused for their
+        -- own reason; the 8 valid targets all clear validation and the run
+        -- starts at 0.
+        Config.per_turn_budget = 16
+        Config.strict_claims = false
+        local targets = {}
+        for i = 1, 10 do
+            targets[#targets + 1] = target("ghost" .. i)
+        end
+        local valid = {}
+        for i = 1, 8 do
+            valid[i] = target("v" .. i)
+            targets[#targets + 1] = valid[i]
+        end
+        local pending, refused, start = Dispatch.background_plan("/tmp/x", targets, main)
+        lu.assertEquals(start, 0, "the run starts at 0, never the validation refusal count")
+        lu.assertEquals(pending, valid, "every valid target clears validation, in order")
+        for _, p in ipairs(pending) do
+            lu.assertEquals(p._dispatch, nil, "pending targets carry no _dispatch tag")
+        end
+        lu.assertEquals(#refused, 10, "one refusal row per unknown specialist")
+        for i, row in ipairs(refused) do
+            lu.assertEquals(row.specialist, "ghost" .. i)
+            lu.assertEquals(row.kind, nil)
+            lu.assertEquals(row.status, "refused")
+            lu.assertStrContains(row.error, "unknown specialist")
+            lu.assertEquals(row.warnings, {})
+        end
+
+        -- Budget exhaustion interleave: budget 2, five valid targets. The
+        -- first two clear validation and are pending, in order; the last
+        -- three are refused at validation and never re-refused by the run
+        -- (which starts at 0 and counts those two once, fresh).
+        Config.per_turn_budget = 2
+        local five = {}
+        for i = 1, 5 do
+            five[i] = target("v" .. i)
+        end
+        pending, refused, start = Dispatch.background_plan("/tmp/x", five, main)
+        lu.assertEquals(start, 0)
+        lu.assertEquals(pending, { five[1], five[2] }, "the first two targets, in order")
+        for _, p in ipairs(pending) do
+            lu.assertEquals(p._dispatch, nil, "pending targets carry no _dispatch tag")
+        end
+        lu.assertEquals(#refused, 3)
+        for i, row in ipairs(refused) do
+            lu.assertEquals(row.specialist, "v" .. (i + 2))
+            lu.assertEquals(row.kind, nil)
+            lu.assertEquals(row.status, "refused")
+            lu.assertStrContains(row.error, "budget exhausted")
+            lu.assertEquals(row.warnings, {})
+        end
+
+        -- Policy-refusal interleave: a self-cycle refusal never consumes the
+        -- validation budget either. Under budget 2, the cycle-refused target
+        -- is refused without consuming a count, so both remaining targets
+        -- still clear the budget check.
+        Config.per_turn_budget = 2
+        local policy_invoker = { name = "v1", chain = {} }
+        local cycle_target = target("v1")
+        local budget_targets = { cycle_target, target("v2"), target("v3") }
+        pending, refused, start = Dispatch.background_plan("/tmp/x", budget_targets, policy_invoker)
+        lu.assertEquals(start, 0)
+        lu.assertEquals(#pending, 2)
+        lu.assertEquals(pending, { budget_targets[2], budget_targets[3] })
+        lu.assertEquals(#refused, 1)
+        lu.assertEquals(refused[1].specialist, "v1")
+        lu.assertEquals(refused[1].kind, nil)
+        lu.assertEquals(refused[1].status, "refused")
+        lu.assertStrContains(refused[1].error, "cycle")
+        lu.assertEquals(refused[1].warnings, {})
+
+        -- The peek.used-seeding variant: three valid targets under a budget of 4
+        -- are all pending and the run starts at 0, guarding against the
+        -- literal fix that would seed the run with the validation pass's
+        -- used count (3).
+        Config.per_turn_budget = 4
+        local three = { target("v1"), target("v2"), target("v3") }
+        pending, refused, start = Dispatch.background_plan("/tmp/x", three, main)
+        lu.assertEquals(#pending, 3)
+        lu.assertEquals(#refused, 0)
+        lu.assertEquals(start, 0, "start is 0, not the validation pass's used count")
+
+        -- Strict-claims interleave: the strict check runs before the peek
+        -- increment, so a strict-conflicting task target lands in refused
+        -- without consuming the validation budget. With budget 3 and three
+        -- valid targets around it, all three still clear validation.
+        Config.per_turn_budget = 3
+        Config.strict_claims = true
+        Dispatch._state.claims[1] = { claims = { "src/**" }, owner = "sibling" }
+        local mixed = {
+            target("v1"),
+            target("impl", { kind = "task", claims = { "src/**" } }),
+            target("v3"),
+            target("v4"),
+        }
+        pending, refused, start = Dispatch.background_plan("/tmp/x", mixed, main)
+        Dispatch._state.claims[1] = nil
+        lu.assertEquals(start, 0)
+        lu.assertEquals(#pending, 3, "three valid targets clear the budget of 3")
+        lu.assertEquals(pending, { mixed[1], mixed[3], mixed[4] }, "the strict refusal consumes no budget")
+        for _, p in ipairs(pending) do
+            lu.assertEquals(p._dispatch, nil, "pending targets carry no _dispatch tag")
+        end
+        lu.assertEquals(#refused, 1)
+        lu.assertEquals(refused[1].specialist, "impl")
+        lu.assertEquals(refused[1].kind, "task")
+        lu.assertEquals(refused[1].status, "refused")
+        lu.assertStrContains(refused[1].error, "strict_claims")
+        lu.assertEquals(refused[1].warnings, {})
+
+        -- Boundary: an empty target list clears nothing and starts at 0.
+        local pending0, refused0, start0 = Dispatch.background_plan("/tmp/x", {}, main)
+        lu.assertEquals(pending0, {})
+        lu.assertEquals(refused0, {})
+        lu.assertEquals(start0, 0)
+    end)
+    Registry.get = saved_get
+    Config.per_turn_budget = saved_budget
+    Config.strict_claims = saved_strict
+    Dispatch._state.claims[1] = nil
+    lu.assertTrue(ok, "background_plan runs: " .. tostring(err))
 end
 
 function TestDispatch:test_inherited_call_inherits_bg_session_and_resets_the_budget()

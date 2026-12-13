@@ -208,9 +208,11 @@ end
 -- Synchronous pre-validation for one background target: the refusals that
 -- must come back as immediate tool errors, not in a later message. Pure
 -- enough for unit tests given a cwd. `peek` is a throwaway budget counter
--- ({ used = n }); the real per-call budget is counted again inside the
--- spawned run, starting from the number of targets this pass refused, so a
--- target is never counted twice.
+-- ({ used = n }) that budgets the validation pass; it does not carry into
+-- the spawned run. Unknown specialist, policy, and strict-claims refusals
+-- return before the counter is incremented, so they consume no budget;
+-- every target that reaches the budget check consumes exactly one count.
+-- See background_plan for the background budget contract (the run starts at 0).
 function M.validate_background_target(cwd, target, invoker, peek)
     local spec, gerr = Registry.get(cwd, target.specialist)
     if not spec then
@@ -220,10 +222,6 @@ function M.validate_background_target(cwd, target, invoker, peek)
     if perr then
         return perr
     end
-    peek.used = peek.used + 1
-    if peek.used > Config.per_turn_budget then
-        return string.format("per-turn delegation budget exhausted (%d)", Config.per_turn_budget)
-    end
     local kind = target.kind or (spec.type == "review" and "review" or "task")
     if kind == "task" and #target.claims > 0 and Config.strict_claims then
         local conflicts = Ledger.find_claim_conflicts(State.claims, target.claims, M._self_overlap_skip(target))
@@ -231,7 +229,43 @@ function M.validate_background_target(cwd, target, invoker, peek)
             return "strict_claims: " .. conflicts[1]
         end
     end
+    peek.used = peek.used + 1
+    if peek.used > Config.per_turn_budget then
+        return string.format("per-turn delegation budget exhausted (%d)", Config.per_turn_budget)
+    end
     return nil
+end
+
+-- Pre-filter pass for a background fan-out: validate each target and
+-- partition them into the ones cleared for the run (`pending`) and the
+-- refusal rows the receipt prints (`refused`). Pure apart from the spec
+-- lookup and the claims ledger. Returns (pending, refused, start), the
+-- canonical statement of the background budget contract:
+-- `pending` targets carry no `_dispatch` tag (handle_background tags them),
+-- `refused` rows are the same shape the receipt prints, and `start` is the
+-- value the spawned run's budget counter starts at -- 0. A validation
+-- refusal never reached the run, so it never counts toward the run's
+-- budget; the pending targets all passed a cumulative `peek` <= budget, and
+-- each counts once, fresh, in the run.
+function M.background_plan(cwd, targets, invoker)
+    local peek = { used = 0 }
+    local pending = {}
+    local refused = {}
+    for _, target in ipairs(targets) do
+        local verr = M.validate_background_target(cwd, target, invoker, peek)
+        if verr then
+            refused[#refused + 1] = {
+                specialist = target.specialist,
+                kind = target.kind,
+                status = "refused",
+                error = verr,
+                warnings = {},
+            }
+        else
+            pending[#pending + 1] = target
+        end
+    end
+    return pending, refused, 0
 end
 
 -- ---------------------------------------------------------------------------
@@ -953,7 +987,7 @@ local function run_target_body(ctx, target, invoker, call, result)
     end
     result.kind = kind
 
-    -- per-call budget: every target counts
+    -- per-call budget: every target that reaches the budget check counts once
     call.used = call.used + 1
     if call.used > Config.per_turn_budget then
         result.status = "refused"
@@ -1552,12 +1586,11 @@ function M.handle_action(ctx, input, invoker)
     return Report.format_action_result(action, rows), false
 end
 
--- The per-run `call` table for a background fan-out. Pure. The background
--- run starts its budget count from the number of targets the validation pass
--- refused (so a target is never counted twice), and carries the chat session
--- id captured before spawning: presence of `bg_session` switches open_session
--- to the ctx-less form, since the tool call's cancel token is dead by the
--- time the spawned task runs.
+-- The per-run `call` table for a background fan-out. Pure: it carries `used`
+-- verbatim (the background path passes background_plan's start of 0) plus the
+-- chat session id captured before spawning: presence of `bg_session` switches
+-- open_session to the ctx-less form, since the tool call's cancel token is
+-- dead by the time the spawned task runs.
 function M.background_call(cwd, used, bg_session)
     return { cwd = cwd, used = used, bg_session = bg_session }
 end
@@ -1607,23 +1640,7 @@ function M.handle_background(ctx, targets, invoker, cwd)
     end
 
     -- synchronous validation pass; refusals never reach the spawned run
-    local peek = { used = 0 }
-    local pending = {}
-    local refused = {}
-    for _, target in ipairs(targets) do
-        local verr = M.validate_background_target(cwd, target, invoker, peek)
-        if verr then
-            refused[#refused + 1] = {
-                specialist = target.specialist,
-                kind = target.kind,
-                status = "refused",
-                error = verr,
-                warnings = {},
-            }
-        else
-            pending[#pending + 1] = target
-        end
-    end
+    local pending, refused, start = M.background_plan(cwd, targets, invoker)
     if #pending == 0 then
         local text = Report.format_aggregate(refused)
         return "error: no dispatchable targets in the background request\n" .. text, true
@@ -1638,10 +1655,10 @@ function M.handle_background(ctx, targets, invoker, cwd)
         target._dispatch = { id = disp_id, idx = idx }
     end
 
-    -- The spawned run starts its real budget count from the number of targets
-    -- the validation pass refused, so every target counts exactly once across
-    -- both passes (validate_background_target documents the deal).
-    local run_call = M.background_call(cwd, #refused, parent_session)
+    -- The spawned run starts its real budget count at `start`: refusals never
+    -- reached the run, and each pending target counts once, fresh, in the run
+    -- (background_plan documents the background budget contract).
+    local run_call = M.background_call(cwd, start, parent_session)
     local spawned_ok = pcall(function()
         maki.async.spawn(function()
             -- Cancellation (plugin unload, stopped task) must not leave the
