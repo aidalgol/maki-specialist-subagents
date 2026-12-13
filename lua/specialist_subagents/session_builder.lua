@@ -31,15 +31,13 @@
 -- Tolerant require: dotted name first; the file-relative sibling covers
 -- loaders that refuse dotted names (Luau-style require-by-string, maki's
 -- per-config-dir sandbox).
-local function req(dotted, sibling)
-    local ok, mod = pcall(require, dotted)
-    if ok and mod then
-        return mod
-    end
-    return require(sibling)
+local ok_compat, Compat = pcall(require, "specialist_subagents.compat")
+if not ok_compat or type(Compat) ~= "table" then
+    Compat = require("./compat")
 end
 
-local Registry = req("specialist_subagents.registry", "./registry")
+local Registry = Compat.require("specialist_subagents.registry", "./registry")
+local Report = Compat.require("specialist_subagents.report", "./report")
 
 local M = {}
 
@@ -267,12 +265,8 @@ function M.preamble(spec, kind, invocation)
         spec.type
     )
     if invocation.chain and #invocation.chain > 0 then
-        local names = { "main" }
-        for _, hop in ipairs(invocation.chain) do
-            names[#names + 1] = hop.name .. "(" .. (hop.kind or "?") .. ")"
-        end
         out[#out + 1] = "Invocation chain: "
-            .. table.concat(names, " -> ")
+            .. Report.fmt_chain(invocation.chain)
             .. string.format(" (you run at depth %d).", invocation.depth or 0)
     end
     out[#out + 1] =
@@ -368,11 +362,38 @@ local function resolve_model_spec(ctx, spec)
     return model.spec, nil
 end
 
+-- The args table for one session open. Pure: assembles the common fields
+-- (system prompt, tools, name, audience, mcp, model_spec, thinking). When
+-- `bg_session` is a non-empty string -- the chat session id captured before
+-- the spawn -- the session is opened in maki's ctx-less form (first arg is
+-- the opts table): the call's cancel token is dead by the time the spawned
+-- task runs, so the ctx-based form would open a session whose prompt cancels
+-- at once. The session is then pinned to that chat
+-- (`session`, `scope = "task"`); otherwise no session key is set and the
+-- caller opens it against `ctx`.
+function M.session_opts(spec, kind, model_spec, prompt, tool_defs, local_tools, bg_session)
+    local args = {
+        system = prompt,
+        tools = tool_defs,
+        local_tools = local_tools,
+        name = spec.name .. ":" .. kind,
+        audience = "general_sub",
+        mcp = spec.mcp == true,
+        model_spec = model_spec,
+        thinking = spec.thinking,
+    }
+    if type(bg_session) == "string" and #bg_session > 0 then
+        args.session = bg_session
+        args.scope = "task"
+    end
+    return args
+end
+
 -- Open the session. If maki refuses because a handed-over tool costs
 -- permissions the plugin lacks, retry down a ladder that drops the refused
 -- tool first (falling back to the over-cost containers) until the session
 -- opens or nothing droppable remains.
-function M.open_session(ctx, spec, kind, invocation, cwd, local_tools)
+function M.open_session(ctx, spec, kind, invocation, cwd, local_tools, bg_session)
     local defs, err = M.tool_defs(ctx, spec, kind)
     if not defs then
         return nil, err
@@ -387,16 +408,16 @@ function M.open_session(ctx, spec, kind, invocation, cwd, local_tools)
     end
 
     local function open(tool_defs)
-        local ok, sess, oerr = pcall(maki.agent.session, ctx, {
-            system = prompt,
-            tools = tool_defs,
-            local_tools = local_tools,
-            name = spec.name .. ":" .. kind,
-            audience = "general_sub",
-            mcp = spec.mcp == true,
-            model_spec = model_spec,
-            thinking = spec.thinking,
-        })
+        local args = M.session_opts(spec, kind, model_spec, prompt, tool_defs, local_tools, bg_session)
+        local ok, sess, oerr
+        if type(bg_session) == "string" and #bg_session > 0 then
+            -- ctx-less form: the call token is dead by the time the spawned
+            -- task runs, so no ctx is passed; the opts table pins the session
+            -- to the captured chat id
+            ok, sess, oerr = pcall(maki.agent.session, args)
+        else
+            ok, sess, oerr = pcall(maki.agent.session, ctx, args)
+        end
         if not ok then
             return nil, tostring(sess)
         end

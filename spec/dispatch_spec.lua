@@ -2,8 +2,12 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- Dispatch pure surface: input normalization and the policy engine
--- (cycle checks, review depth cap, main-only task/consult dispatches).
+-- Dispatch pure surface: input normalization, the policy engine (cycle
+-- checks, review depth cap, main-only task/consult dispatches), the
+-- running-dispatch registry, headless background refusal, and the action
+-- handler (status, and the message -> maki.session.notify fallback).
+-- The action tests stub _G.maki; setUp and tearDown clear it so the
+-- hostless-guard test still sees no host.
 
 local lu = require("luaunit")
 
@@ -35,10 +39,12 @@ end
 
 function TestDispatch:setUp()
     reset_dispatch_state()
+    _G.maki = nil
 end
 
 function TestDispatch:tearDown()
     reset_dispatch_state()
+    _G.maki = nil
 end
 
 function TestDispatch:test_normalize_input_scalar_form_gets_defaults()
@@ -884,6 +890,165 @@ function TestDispatch:test_broken_catalog_fails_closed_through_registry()
     lu.assertTrue(spec == nil, "a catalog with discovery errors resolves no specialist")
     lu.assertStrContains(gerr, "boom: bad definition", "the discovery error surfaces through Registry.get")
     lu.assertEquals(gwarnings, { "w" }, "the catalog's warnings ride along with the error")
+end
+
+-- The per-run `call` tables. Pure. `background_call` seeds the background
+-- budget with the validation pass's refusal count (a target is never
+-- counted twice) and carries the parent chat session id; `inherited_call`
+-- propagates only `bg_session` from the parent call -- the nested budget
+-- restarts at 0.
+function TestDispatch:test_background_call_carries_used_verbatim_and_the_bg_session()
+    local refused = { { specialist = "a" }, { specialist = "b" }, { specialist = "c" } }
+    local call = Dispatch.background_call("/proj", #refused, "sess-D9")
+    lu.assertEquals(call, { cwd = "/proj", used = 3, bg_session = "sess-D9" })
+end
+
+function TestDispatch:test_background_call_allows_a_nil_bg_session()
+    -- headless host: no chat session to pin, and `used = 0` opens the full budget
+    local call = Dispatch.background_call("/proj", 0, nil)
+    lu.assertEquals(call.cwd, "/proj")
+    lu.assertEquals(call.used, 0)
+    lu.assertEquals(call.bg_session, nil)
+end
+
+function TestDispatch:test_inherited_call_inherits_bg_session_and_resets_the_budget()
+    local parent = Dispatch.background_call("/proj", 7, "sess-D1")
+    local call = Dispatch.inherited_call("/proj", parent)
+    lu.assertEquals(call, { cwd = "/proj", used = 0, bg_session = "sess-D1" })
+end
+
+function TestDispatch:test_inherited_call_without_a_parent_call_yields_no_bg_session()
+    local call = Dispatch.inherited_call("/proj", nil)
+    lu.assertEquals(call, { cwd = "/proj", used = 0 }, "no parent: nothing inherits, budget restarts")
+    -- a parent call without a bg_session contributes nothing either
+    local groundless = Dispatch.inherited_call("/proj", { cwd = "/proj", used = 9 })
+    lu.assertEquals(groundless, { cwd = "/proj", used = 0 })
+    -- malformed input, negative case: a non-table parent must not smuggle a
+    -- session id into the nested call
+    lu.assertEquals(Dispatch.inherited_call("/proj", "sess-D1"), { cwd = "/proj", used = 0 })
+end
+
+-- Headless refusal: no ctx session id, so there is no task UI to wake.
+function TestDispatch:test_handle_background_refuses_headless()
+    local Config = require("specialist_subagents.config")
+    lu.assertEquals(Config.allow_background, true, "precondition: the default kill switch allows background")
+    local ctx = {}
+    local invoker = { name = "main", chain = {} }
+    local target = { specialist = "r", brief = "b", claims = {}, scope = { files = {} } }
+    local text, is_error = Dispatch.handle_background(ctx, { target }, invoker, "/fake")
+    lu.assertEquals(is_error, true)
+    lu.assertStrContains(text, "background dispatches need the task UI")
+    lu.assertEquals(Config.allow_background, true, "handle_background leaves the option alone")
+end
+
+-- action = "status" with no dispatch in flight is a plain "none" report.
+function TestDispatch:test_handle_action_status_with_no_dispatch_in_flight()
+    local ctx = {
+        session_id = function(self)
+            return "sess-no-match"
+        end,
+    }
+    local text, is_error = Dispatch.handle_action(ctx, { action = "status" }, { name = "main", chain = {} })
+    lu.assertEquals(is_error, false)
+    lu.assertStrContains(text, "No running specialist dispatches")
+end
+
+-- action = "message" falls back to maki.session.notify when the live
+-- session's send fails but the owned task entry is still present.
+function TestDispatch:test_handle_action_message_falls_back_to_task_notify()
+    local id = "d-4242"
+    Dispatch.running_register(id, "sess-fallback", false, { { specialist = "r1", kind = "review" } })
+    Dispatch.running_attach(id, 1, {
+        send = function(self, text)
+            return false
+        end,
+    }, "task-42", "review")
+
+    local notify_calls = {}
+    _G.maki = {
+        task = {
+            list = function()
+                return {
+                    { id = "task-42", name = "r1:review", plugin = "project/init.lua" },
+                }
+            end,
+        },
+        session = {
+            notify = function(text, opts)
+                notify_calls[#notify_calls + 1] = { text = text, opts = opts }
+                return true
+            end,
+        },
+    }
+    local ctx = {
+        session_id = function(self)
+            return "sess-fallback"
+        end,
+    }
+    local text, is_error = Dispatch.handle_action(
+        ctx,
+        { action = "message", dispatch = id, text = "ping" },
+        { name = "main", chain = {} }
+    )
+
+    lu.assertEquals(is_error, false)
+    lu.assertStrContains(text, "send failed; queued via task notify")
+    lu.assertEquals(#notify_calls, 1)
+    lu.assertEquals(notify_calls[1].text, "ping")
+    lu.assertEquals(notify_calls[1].opts.session, "sess-fallback")
+    lu.assertEquals(notify_calls[1].opts.task, "task-42")
+    lu.assertEquals(notify_calls[1].opts.wake, true)
+
+    Dispatch.running_pop(id)
+    _G.maki = nil
+end
+
+-- Negative case (ownership guard): a task entry that does not describe a
+-- session this plugin opened must never receive the text through the notify
+-- fallback; the row reports the plain send failure.
+function TestDispatch:test_handle_action_message_fallback_refuses_a_foreign_task_entry()
+    local id = "d-4243"
+    Dispatch.running_register(id, "sess-foreign", false, { { specialist = "r1", kind = "review" } })
+    Dispatch.running_attach(id, 1, {
+        send = function(self, text)
+            return false
+        end,
+    }, "task-42", "review")
+
+    local notify_calls = {}
+    _G.maki = {
+        task = {
+            list = function()
+                return {
+                    { id = "task-42", name = "r1:review", plugin = "foreign/init.lua" },
+                }
+            end,
+        },
+        session = {
+            notify = function(text, opts)
+                notify_calls[#notify_calls + 1] = { text = text, opts = opts }
+                return true
+            end,
+        },
+    }
+    local ctx = {
+        session_id = function(self)
+            return "sess-foreign"
+        end,
+    }
+    local text, is_error = Dispatch.handle_action(
+        ctx,
+        { action = "message", dispatch = id, text = "ping" },
+        { name = "main", chain = {} }
+    )
+
+    lu.assertEquals(is_error, false)
+    lu.assertStrContains(text, "refused")
+    lu.assertNotStrContains(text, "queued via task notify")
+    lu.assertEquals(#notify_calls, 0, "a foreign task entry never receives the text")
+
+    Dispatch.running_pop(id)
+    _G.maki = nil
 end
 
 return TestDispatch

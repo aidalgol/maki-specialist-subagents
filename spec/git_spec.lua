@@ -82,9 +82,8 @@ end
 -- `diff or ""`) read as a genuinely-read empty diff, so a refused path
 -- fingerprinted as a clean one. Only the rejection half is under test
 -- here: the happy path runs the real `git diff` through run_git
--- (maki.fn.jobstart), host plumbing a spec-side stub cannot emulate
--- meaningfully, so these cases pin what the pure validate_relpath gate
--- returns on refusal.
+-- (maki.fn.jobstart) against a live host, which a spec never has; these
+-- cases pin what the pure validate_relpath gate returns on refusal.
 function TestGit:test_file_diff_rejected_paths_return_error_not_empty_diff()
     local cases = { "../escape", "-flag", "" }
     for i, relpath in ipairs(cases) do

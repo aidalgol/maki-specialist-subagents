@@ -22,11 +22,11 @@ the report's coverage table to show every changed file passing, with no
 ledger.
 
 - `lua-code-reviewer` — Lua: handler error propagation, permission
-  declarations, maki API use (`lua/**/*.lua`, `spec/**/*.lua`).
+  declarations, maki API use, code duplication (`lua/**/*.lua`, `spec/**/*.lua`).
 - `security-engineer` — the plugin's privileged surface: trust boundaries,
   privilege grants, argv/path/state injection, budgets.
 - `technical-writer` — prose against the red-hat technical writing style
-  (`**/*.md`).
+  (`**/*.md`, `**/*.lua`, `**/*.bats`, `**/*.bash`, `justfile`, `**/*.toml`).
 - `test-engineer` — authors the LuaUnit specs in `spec/`; delegate test-writing
   to it rather than writing specs by hand.
 
@@ -58,3 +58,6 @@ requirements:
   - Run `reuse annotate --help` for full command usage.
 - Never edit anything under `external/` — vendored submodules. The
   writing-style skill is symlinked in via `.agents/`.
+- An agent writing a `maki` stub must NEVER read the Maki source; a stub is
+  based on documented behaviour only (see the stubbing rule in the
+  Tests section of `STYLE.md`).

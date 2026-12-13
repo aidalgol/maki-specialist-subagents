@@ -17,20 +17,29 @@ local M = {}
 -- Tolerant require: dotted name first; the file-relative sibling covers
 -- loaders that refuse dotted names (Luau-style require-by-string, maki's
 -- per-config-dir sandbox).
-local function req(dotted, sibling)
-    local ok, mod = pcall(require, dotted)
-    if ok and mod then
-        return mod
-    end
-    return require(sibling)
+local ok_compat, Compat = pcall(require, "specialist_subagents.compat")
+if not ok_compat or type(Compat) ~= "table" then
+    Compat = require("./compat")
 end
 
-local Git = req("specialist_subagents.git", "./git")
+local Git = Compat.require("specialist_subagents.git", "./git")
 local fnv1a = Git.fnv1a
 
 -- ---------------------------------------------------------------------------
 -- Pure core
 -- ---------------------------------------------------------------------------
+
+-- Classify a host error text as "plain missing file" versus a real
+-- failure. The host renders ENOENT as "No such file or directory"
+-- (capitalised), so match case-insensitively; anything else is a real error
+-- and must not be mistaken for a missing file. Shared by the persisted
+-- ledger's read path (a missing ledger is the quiet first-run case) and by
+-- the registry scan-failure branch (its missing-dir check); the two modules
+-- are versioned together.
+function M.read_error_is_missing(msg)
+    local lowered = tostring(msg):lower()
+    return lowered:find("not found", 1, true) ~= nil or lowered:find("no such", 1, true) ~= nil
+end
 
 -- Canonical scope identity: the scope's file paths sorted and joined with
 -- NUL separators, so any order of the same set yields the same key.
@@ -277,16 +286,15 @@ local function load_persisted(project_cwd)
     if not ok_read then
         -- the read raised: a plain missing file is the first-run case,
         -- anything else is a real error
-        local msg = tostring(text)
-        if msg:find("not found", 1, true) or msg:find("no such", 1, true) then
+        if M.read_error_is_missing(text) then
             return nil, nil
         end
-        return nil, msg
+        return nil, tostring(text)
     end
     if not text or text == "" then
         -- maki.fs.read reports a missing (or empty) file as (nil, err):
         -- not-found is the first run, anything else is a real error
-        if rerr and not (tostring(rerr):find("not found", 1, true) or tostring(rerr):find("no such", 1, true)) then
+        if rerr and not M.read_error_is_missing(rerr) then
             return nil, tostring(rerr)
         end
         return nil, nil
@@ -318,12 +326,17 @@ local function persist(state, project_cwd)
     if not ok_norm or type(base_norm) ~= "string" or not dir:find(base_norm, 1, true) then
         return nil, "refusing to write outside the state dir"
     end
-    local ok, mk_err = pcall(function()
-        maki.fs.mkdir(dir, { parents = true })
+    -- The mkdir return is captured, so both the documented failure
+    -- (nil, err) and the raise path (ok == false, the error text as the
+    -- second return) are logged. Either way, the write is still attempted:
+    -- the atomic write is the authoritative gate.
+    local ok_mkdir, mk_result, mk_err = pcall(function()
+        return maki.fs.mkdir(dir, { parents = true })
     end)
-    if not ok then
+    if not ok_mkdir or mk_result == nil then
+        local err_text = mk_err or mk_result
         pcall(function()
-            maki.log.debug("specialist-subagents: mkdir ignored: " .. tostring(mk_err))
+            maki.log.debug("specialist-subagents: mkdir ignored: " .. tostring(err_text))
         end)
     end
     local entries = {}

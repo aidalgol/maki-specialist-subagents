@@ -29,6 +29,15 @@ system prompt; it is the API reference that signatures are checked against.
 - **Session hygiene.** Flag a session a handler opens but fails to close on
   every path (success, error, and cancel), and in-flight bookkeeping that
   survives a failed dispatch.
+- **Code duplication.** Flag logic copied across modules when a shared
+  implementation exists. Two cases qualify: a local helper re-implementing a
+  shim or module already in the repo (for example, an inline tolerant-require
+  helper duplicating `Compat.require`), and near-identical copies that have
+  drifted apart (same intent, different details). Point at the canonical
+  file that owns the logic; a fix made to one copy silently leaves the others
+  diverging. Do not flag small repetitions (a couple of lines, or a
+  `return M` block) or intentional parallelism — check the line count and
+  whether a shared implementation exists before flagging.
 - **Conventions.** Flag deviations from STYLE.md; dead code and
   speculative options are among them.
 

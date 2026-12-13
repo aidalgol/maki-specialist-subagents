@@ -513,6 +513,32 @@ function M._review_path_in_root(cwd, abs)
     return rel
 end
 
+-- Shared diff-section assembly for the snapshots: caps each file's diff at
+-- 20000 bytes (with a trailing notice when it was truncated), emits a
+-- `--- <path> ---` section while the running total stays within 60000 bytes,
+-- and appends the truncation notice when the total exceeded it. `records` is
+-- a list of { path = <rel path>, diff = <text> }; an unreadable file's record
+-- is simply omitted by the caller.
+local function compose_diff_text(records)
+    local diff_parts = {}
+    local total = 0
+    for _, r in ipairs(records) do
+        local diff = r.diff or ""
+        if #diff > 20000 then
+            diff = diff:sub(1, 20000) .. "\n... (truncated)"
+        end
+        total = total + #diff
+        if total <= 60000 then
+            diff_parts[#diff_parts + 1] = "--- " .. r.path .. " ---\n" .. diff
+        end
+    end
+    local diff_text = table.concat(diff_parts, "\n")
+    if total > 60000 then
+        diff_text = diff_text .. "\n... (diff truncated at 60000 bytes)"
+    end
+    return diff_text, total
+end
+
 -- Snapshot for basis = "files": explicit model-supplied paths/globs resolved
 -- against the working tree via maki.fs.glob (gitignore-respecting), not a
 -- filter over the git-changed set. Every path is containment-checked and the
@@ -566,11 +592,10 @@ local function files_snapshot(cwd, scope)
         warnings[#warnings + 1] = msg
     end
 
-    -- fingerprints hash on-disk content; diff text mirrors changed_snapshot's
-    -- fallback caps (per-file 20000, total 60000) with `--- path ---` headers
-    local diff_parts = {}
-    local total = 0
+    -- Fingerprints hash on-disk content; the diff text is assembled through
+    -- the shared snapshot cap (per-file 20000, total 60000).
     local kept = {}
+    local records = {}
     for _, f in ipairs(files) do
         local ok_read, content = pcall(function()
             return maki.fs.read(f.abs)
@@ -578,21 +603,11 @@ local function files_snapshot(cwd, scope)
         if not ok_read or type(content) ~= "string" then
             warnings[#warnings + 1] = "unreadable file skipped: " .. f.path
         else
-            local diff = content:sub(1, 20000)
-            if #content > 20000 then
-                diff = diff .. "\n... (truncated)"
-            end
-            total = total + #diff
-            if total <= 60000 then
-                diff_parts[#diff_parts + 1] = "--- " .. f.path .. " ---\n" .. diff
-            end
             kept[#kept + 1] = { path = f.path, fingerprint = Git.fnv1a(content), untracked = true }
+            records[#records + 1] = { path = f.path, diff = content }
         end
     end
-    local diff_text = table.concat(diff_parts, "\n")
-    if total > 60000 then
-        diff_text = diff_text .. "\n... (diff truncated at 60000 bytes)"
-    end
+    local diff_text = compose_diff_text(records)
     return {
         base_oid = nil,
         git = false,
@@ -615,8 +630,7 @@ local function changed_snapshot(cwd, scope)
         return files_snapshot(cwd, scope)
     end
     local snap = Git.changed_snapshot(cwd, nil)
-    local diff_parts = {}
-    local total = 0
+    local records = {}
     for _, f in ipairs(snap.files) do
         local diff
         if snap.git and snap.base_oid and not f.untracked then
@@ -641,19 +655,9 @@ local function changed_snapshot(cwd, scope)
             end
             diff = content and content:sub(1, 8000) or "(unreadable)"
         end
-        diff = diff or ""
-        if #diff > 20000 then
-            diff = diff:sub(1, 20000) .. "\n... (truncated)"
-        end
-        total = total + #diff
-        if total <= 60000 then
-            diff_parts[#diff_parts + 1] = "--- " .. f.path .. " ---\n" .. diff
-        end
+        records[#records + 1] = { path = f.path, diff = diff }
     end
-    snap.diff_text = table.concat(diff_parts, "\n")
-    if total > 60000 then
-        snap.diff_text = snap.diff_text .. "\n... (diff truncated at 60000 bytes)"
-    end
+    snap.diff_text = compose_diff_text(records)
     return snap, nil
 end
 
@@ -1002,6 +1006,11 @@ local function run_target_body(ctx, target, invoker, call, result)
     if kind == "review" then
         local scoped_files, cached, context = resolve_review_files(state, target, spec, snap, target.force_review)
         files, cached_entries, review_context = scoped_files, cached, context
+        -- force_review skipped the cache lookup: say so on the row, or a
+        -- forced re-run is indistinguishable from a first review.
+        if target.force_review then
+            result.forced = true
+        end
         for _, f in ipairs(files) do
             result.scope_files[#result.scope_files + 1] = f.path
         end
@@ -1094,7 +1103,7 @@ local function run_target_body(ctx, target, invoker, call, result)
             end)(),
         }
         local_tools = SB.build_local_delegate(ctx, child_invoker, allowed, function(input, inner_invoker)
-            return M.handle(ctx, input, inner_invoker or child_invoker)
+            return M.handle(ctx, input, inner_invoker or child_invoker, call)
         end)
     end
 
@@ -1109,7 +1118,7 @@ local function run_target_body(ctx, target, invoker, call, result)
     -- (same meta either way, and adopt()/identify re-verify against the live
     -- task list before any relay).
     local listed_before = Permissions.snapshot_ids(ctx)
-    local sess, oerr = SB.open_session(ctx, spec, kind, invocation, cwd, local_tools)
+    local sess, oerr = SB.open_session(ctx, spec, kind, invocation, cwd, local_tools, call.bg_session)
     if not sess then
         State.active = math.max(0, State.active - 1)
         result._slot_held = nil
@@ -1543,6 +1552,39 @@ function M.handle_action(ctx, input, invoker)
     return Report.format_action_result(action, rows), false
 end
 
+-- The per-run `call` table for a background fan-out. Pure. The background
+-- run starts its budget count from the number of targets the validation pass
+-- refused (so a target is never counted twice), and carries the chat session
+-- id captured before spawning: presence of `bg_session` switches open_session
+-- to the ctx-less form, since the tool call's cancel token is dead by the
+-- time the spawned task runs.
+function M.background_call(cwd, used, bg_session)
+    return { cwd = cwd, used = used, bg_session = bg_session }
+end
+
+-- One fan-out worker: bounded by the shared semaphore, runs one target, and
+-- records the outcome in `results[idx]`. A target whose worker raises is
+-- recorded as a failed result (the fan-out must not abort the siblings).
+-- Shared by the background and synchronous dispatch paths so a fix to the
+-- worker's failure handling cannot drift between the two.
+local function fan_out_worker(sem, ctx, invoker, call, disp_id, idx, target, results)
+    local permit = sem:acquire()
+    local ok, res = pcall(run_target, ctx, target, invoker, call)
+    permit:release()
+    if not ok then
+        res = {
+            specialist = tostring(target.specialist),
+            kind = target.kind,
+            status = "failed",
+            error = "pipeline error: " .. tostring(res),
+            warnings = {},
+        }
+        warn_log("pipeline error for " .. tostring(target.specialist) .. ": " .. tostring(res.error))
+    end
+    M.running_mark(disp_id, idx, res and res.status or "failed")
+    results[idx] = res
+end
+
 -- `background = true`: validate synchronously (violations come back as
 -- immediate tool errors), then move the fan-out plus the aggregation into a
 -- single maki.async.spawn and return a receipt. The spawned task delivers
@@ -1599,7 +1641,7 @@ function M.handle_background(ctx, targets, invoker, cwd)
     -- The spawned run starts its real budget count from the number of targets
     -- the validation pass refused, so every target counts exactly once across
     -- both passes (validate_background_target documents the deal).
-    local run_call = { cwd = cwd, used = #refused }
+    local run_call = M.background_call(cwd, #refused, parent_session)
     local spawned_ok = pcall(function()
         maki.async.spawn(function()
             -- Cancellation (plugin unload, stopped task) must not leave the
@@ -1617,23 +1659,7 @@ function M.handle_background(ctx, targets, invoker, cwd)
                 local fns = {}
                 for idx, target in ipairs(pending) do
                     fns[#fns + 1] = function()
-                        local permit = sem:acquire()
-                        local ok_t, res = pcall(run_target, ctx, target, invoker, run_call)
-                        permit:release()
-                        if not ok_t then
-                            res = {
-                                specialist = tostring(target.specialist),
-                                kind = target.kind,
-                                status = "failed",
-                                error = "pipeline error: " .. tostring(res),
-                                warnings = {},
-                            }
-                            warn_log(
-                                "pipeline error for " .. tostring(target.specialist) .. ": " .. tostring(res.error)
-                            )
-                        end
-                        M.running_mark(disp_id, idx, res and res.status or "failed")
-                        results[idx] = res
+                        fan_out_worker(sem, ctx, invoker, run_call, disp_id, idx, target, results)
                     end
                 end
                 maki.async.gather(fns)
@@ -1699,9 +1725,20 @@ function M.handle_background(ctx, targets, invoker, cwd)
     return Report.format_receipt(disp_id, targets, refused), false
 end
 
+-- The per-run `call` table for a nested (inherited) dispatch. Pure. Only
+-- `bg_session` propagates from the parent call: the nested budget restarts
+-- at 0, keeping a nested fan-out's full per-turn budget.
+function M.inherited_call(cwd, inherited_call)
+    return {
+        cwd = cwd,
+        used = 0,
+        bg_session = inherited_call and inherited_call.bg_session or nil,
+    }
+end
+
 -- Shared pipeline for the registered tool and nested local tools.
 -- Returns (llm_output_string, is_error).
-function M.handle(ctx, input, invoker)
+function M.handle(ctx, input, invoker, inherited_call)
     invoker = invoker or { name = "main", chain = {} }
     if type(input) == "table" and input.action ~= nil then
         return M.handle_action(ctx, input, invoker)
@@ -1732,7 +1769,7 @@ function M.handle(ctx, input, invoker)
         return M.handle_background(ctx, targets, invoker, cwd)
     end
 
-    local call = { cwd = cwd, used = 0 }
+    local call = M.inherited_call(cwd, inherited_call)
     local results = {}
 
     -- the dispatch is addressable by `action` calls while it runs
@@ -1765,21 +1802,7 @@ function M.handle(ctx, input, invoker)
     local fns = {}
     for i, target in ipairs(targets) do
         fns[#fns + 1] = function()
-            local permit = sem:acquire()
-            local ok, res = pcall(run_target, ctx, target, invoker, call)
-            permit:release()
-            if not ok then
-                res = {
-                    specialist = tostring(target.specialist),
-                    kind = target.kind,
-                    status = "failed",
-                    error = "pipeline error: " .. tostring(res),
-                    warnings = {},
-                }
-                warn_log("pipeline error for " .. tostring(target.specialist) .. ": " .. tostring(res.error))
-            end
-            M.running_mark(disp_id, i, res and res.status or "failed")
-            results[i] = res
+            fan_out_worker(sem, ctx, invoker, call, disp_id, i, target, results)
         end
     end
     local ok_gather, gather_err = pcall(maki.async.gather, fns)

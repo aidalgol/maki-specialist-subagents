@@ -84,27 +84,37 @@ end
 ```
 
 Host-facing modules do not read the `maki` global at load time. They either
-`pcall(require, "specialist_subagents.compat")` up top (see entry halves of
-`dispatch.lua`) or reach the host through a lazy accessor like
+`pcall(require, "specialist_subagents.compat")` up top (see the load-time
+block in `dispatch.lua`) or reach the host through a lazy accessor like
 `require_maki()` in git.lua, called inside functions. Load-time code cannot
 yield, so nothing that touches `maki.fs.*` runs in the `local` section of a
 module loaded at startup.
 
-A module that must load both under the Maki host and under the plain-Lua
-test harness gets a tolerant require helper: try the dotted name first, fall
-back to a file-relative require.
+A load-time sibling load in a module that runs under both the Maki host
+and the plain-Lua test harness goes through the shared compat shim. Try the
+dotted name first; fall back to the file-relative sibling verbatim.
 
 ```lua
--- Tolerant require: dotted in Maki, file-relative under the Lua CLI
--- interpreter.
-local function req(dotted, sibling)
-    local ok, mod = pcall(require, dotted)
-    if ok and mod then
-        return mod
-    end
-    return require(sibling)
+-- Tolerant require: dotted name first; the file-relative sibling covers
+-- loaders that refuse dotted names (Luau-style require-by-string, maki's
+-- per-config-dir sandbox).
+local ok_compat, Compat = pcall(require, "specialist_subagents.compat")
+if not ok_compat or type(Compat) ~= "table" then
+    Compat = require("./compat")
 end
+
+local Spec = Compat.require("specialist_subagents.spec", "./spec")
 ```
+
+`Compat.require` is the tested seam: it takes an injectable `reqfn`, so
+specs can drive both paths without a real host. Sibling paths reach `reqfn`
+verbatim — never a composition of the two, which can never be a module name
+that resolves. This covers the load-time sibling loads in the shared modules
+under `lua/specialist_subagents/`, and the lazy sibling load in `compact.lua`
+(`install()`). The entry module (`lua/specialist_subagents.lua`) loads its
+siblings with plain dotted requires, host-only by design, and `ui.lua` is the
+one shared module that keeps its lazy sibling requires inside functions as
+plain dotted requires.
 
 The two entry points stay separate: the root `init.lua` serves the
 vendored-config flow (`require("specialist_subagents")` merged into a
@@ -268,22 +278,23 @@ The suite itself:
   never raise.
 - Every bug fixed in this repository gains a failing-first case, written
   before the fix lands, when the fixed behaviour does not need the Maki
-  API. Host-dependent fixes are verified against the checklist in
-  [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing) instead. Prefer
+  API. Host-dependent fixes are additionally verified against the
+  checklist in [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing). Prefer
   regression fixtures over prose: when a parsing or formatting bug is
   fixed, check in the incident's raw input and assert on the parsed output
   (see the parse-gap fixture in `spec/report_spec.lua`).
 - Specs stay deterministic and Maki-independent: no sleeps, no network, no
   filesystem writes outside a temp dir; iteration-count tests use injected
-  clocks. Specs never touch a real `maki` host, and mocking or stubbing
-  `maki` functions is not allowed. A stub emulates one release's host
-  behaviour and goes stale on the next release, reporting false tests.
-  Anything that needs the Maki API cannot be unit tested; assert the pure
-  contract instead, note the limitation in a comment, and verify the
-  host-dependent behaviour against the checklist in
-  [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing). The only permitted
-  reference to the `maki` global in a spec is an assertion on its absence,
-  as in the no-host guard test in `spec/dispatch_spec.lua`.
+  clocks. Specs never touch a real `maki` host. A spec may stub `maki`
+  functions, but a stub must only ever be based on documented behaviour for
+  the version of Maki corresponding with `min_maki_version` in
+  `plugin.toml`. When the documentation does not cover the behaviour a test
+  needs, leave that behaviour unstubbed and verify it against the checklist in
+  [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing) instead. Bumping
+  `min_maki_version` invalidates the basis of every existing stub, so
+  re-check them against the new version's documentation. The no-host guard
+  test in `spec/dispatch_spec.lua` is the pattern for a spec that runs
+  without a stub.
 - The security controls — `..` path rejection, leading-dash argv
   rejection, claim-overlap detection, unparsable-verdict handling — carry
   their negative cases. A control without its negative case is a bug.
