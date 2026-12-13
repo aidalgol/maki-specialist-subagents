@@ -1558,6 +1558,29 @@ function M.background_call(cwd, used, bg_session)
     return { cwd = cwd, used = used, bg_session = bg_session }
 end
 
+-- One fan-out worker: bounded by the shared semaphore, runs one target, and
+-- records the outcome in `results[idx]`. A target whose worker raises is
+-- recorded as a failed result (the fan-out must not abort the siblings).
+-- Shared by the background and synchronous dispatch paths so a fix to the
+-- worker's failure handling cannot drift between the two.
+local function fan_out_worker(sem, ctx, invoker, call, disp_id, idx, target, results)
+    local permit = sem:acquire()
+    local ok, res = pcall(run_target, ctx, target, invoker, call)
+    permit:release()
+    if not ok then
+        res = {
+            specialist = tostring(target.specialist),
+            kind = target.kind,
+            status = "failed",
+            error = "pipeline error: " .. tostring(res),
+            warnings = {},
+        }
+        warn_log("pipeline error for " .. tostring(target.specialist) .. ": " .. tostring(res.error))
+    end
+    M.running_mark(disp_id, idx, res and res.status or "failed")
+    results[idx] = res
+end
+
 -- `background = true`: validate synchronously (violations come back as
 -- immediate tool errors), then move the fan-out plus the aggregation into a
 -- single maki.async.spawn and return a receipt. The spawned task delivers
@@ -1632,23 +1655,7 @@ function M.handle_background(ctx, targets, invoker, cwd)
                 local fns = {}
                 for idx, target in ipairs(pending) do
                     fns[#fns + 1] = function()
-                        local permit = sem:acquire()
-                        local ok_t, res = pcall(run_target, ctx, target, invoker, run_call)
-                        permit:release()
-                        if not ok_t then
-                            res = {
-                                specialist = tostring(target.specialist),
-                                kind = target.kind,
-                                status = "failed",
-                                error = "pipeline error: " .. tostring(res),
-                                warnings = {},
-                            }
-                            warn_log(
-                                "pipeline error for " .. tostring(target.specialist) .. ": " .. tostring(res.error)
-                            )
-                        end
-                        M.running_mark(disp_id, idx, res and res.status or "failed")
-                        results[idx] = res
+                        fan_out_worker(sem, ctx, invoker, run_call, disp_id, idx, target, results)
                     end
                 end
                 maki.async.gather(fns)
@@ -1791,21 +1798,7 @@ function M.handle(ctx, input, invoker, inherited_call)
     local fns = {}
     for i, target in ipairs(targets) do
         fns[#fns + 1] = function()
-            local permit = sem:acquire()
-            local ok, res = pcall(run_target, ctx, target, invoker, call)
-            permit:release()
-            if not ok then
-                res = {
-                    specialist = tostring(target.specialist),
-                    kind = target.kind,
-                    status = "failed",
-                    error = "pipeline error: " .. tostring(res),
-                    warnings = {},
-                }
-                warn_log("pipeline error for " .. tostring(target.specialist) .. ": " .. tostring(res.error))
-            end
-            M.running_mark(disp_id, i, res and res.status or "failed")
-            results[i] = res
+            fan_out_worker(sem, ctx, invoker, call, disp_id, i, target, results)
         end
     end
     local ok_gather, gather_err = pcall(maki.async.gather, fns)
