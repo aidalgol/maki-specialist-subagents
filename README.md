@@ -302,6 +302,9 @@ maki.pack.add({
 })
 ```
 
+To pass options to the plugin, extend this call with a custom `load`
+function; see [Configuration](#configuration).
+
 This repository itself also uses the plugin: four specialists under `.maki/`.
 
 - `lua-code-reviewer`
@@ -420,8 +423,49 @@ machinery.
 
 ## Configuration
 
+Every option has a working default, so configuration is optional. How you
+reach `setup()` depends on the install method: Maki scopes `require` to the
+config directory of the calling file. The global `~/.config/maki/init.lua`
+can require modules from `~/.config/maki/lua/`, but not from an installed
+pack. The plugin also skips `maki.api.register_options`: that API and the
+`plugins.<name>` config table are for bundled plugins, and Maki rejects the
+table for any other plugin, failing startup.
+
+### Pack install
+
+Give `maki.pack.add` a custom `load` function. It runs as the pack owner, so
+the require inside it resolves the pack's own modules:
+
 ```lua
--- optional, from ~/.config/maki/init.lua
+-- ~/.config/maki/init.lua
+maki.pack.add({
+  {
+    src = "https://github.com/aidalgol/maki-specialist-subagents",
+    -- Optionally specify a release.
+    -- version = "v0.1.0",
+  },
+}, {
+  load = function()
+    require("specialist_subagents").setup({
+      strict_claims = true, -- reject overlapping path claims instead of warning
+    })
+  end,
+})
+```
+
+The table you pass to `setup()` takes the same options as the vendored
+install below. Without options, install the plugin as shown in
+[Installing the plugin](#installing-the-plugin) and leave `load` unset.
+
+### Vendored install
+
+When the plugin's `lua/` tree lives in the config directory that loads it (a
+copy under `~/.config/maki/lua/`, or a project checkout with a `.maki/`
+config directory), `require` reaches the module, and `setup()` takes the
+options directly:
+
+```lua
+-- ~/.config/maki/init.lua, or <project>/.maki/init.lua
 require("specialist_subagents").setup({
   max_active = 6,          -- concurrent specialist sessions
   per_turn_budget = 16,    -- delegations per tool call

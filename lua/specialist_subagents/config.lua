@@ -4,9 +4,14 @@
 
 -- Knobs for the specialist-subagents plugin.
 --
--- Plain table on purpose: maki rejects `register_options` from non-bundled
--- plugins. Override through `require("specialist_subagents.config").setup(opts)`
--- from init.lua, or edit the defaults here.
+-- Plain table on purpose: `maki.api.register_options` and the `plugins.<name>`
+-- config table are for plugins maki ships; for any other plugin, maki rejects
+-- the table and startup fails. Overrides go through `setup()` instead. A
+-- vendored or project .maki/ install calls
+-- `require("specialist_subagents").setup(opts)` from its init.lua (require
+-- only sees the calling config dir's lua/); a pack install passes
+-- maki.pack.add a custom `load` function, which runs as the package owner and
+-- can require this module.
 --
 -- Every budget here is a security control, not a UX nicety: it is enforced in
 -- dispatch handlers, never in prompt text.
