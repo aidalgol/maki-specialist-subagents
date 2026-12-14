@@ -3,6 +3,14 @@
 -- SPDX-License-Identifier: MIT
 
 -- Package entrypoint. maki runs every plugin/*.lua in a pack-installed
--- package; the module registers everything (delegate, specialist_reviews,
--- /specialists, the prompt hint, the permission relay) at load time.
+-- package, unless the install declares a custom load function, which then
+-- loads the package in its place; the module registers everything (delegate,
+-- specialist_reviews, /specialists, the prompt hint, the permission relay)
+-- at require time either way.
+--
+-- This file reads no options: maki scopes require to the calling config dir,
+-- so a pack-installed module is unreachable from init.lua. To configure a
+-- pack install, pass maki.pack.add a custom `load` function that calls
+-- require("specialist_subagents").setup(opts). It runs as the package owner,
+-- so the require inside it reaches the module (see README, Configuration).
 require("specialist_subagents")
