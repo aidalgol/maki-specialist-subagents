@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: 2026 Aidan Gauland <aidalgol+git@fastmail.net>
+#
+# SPDX-License-Identifier: 0BSD
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stylua:
+    name: StyLua
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check formatting
+        run: docker run --rm --entrypoint /stylua --volume "$PWD:/data:ro" --workdir /data --network none --cap-drop=ALL --security-opt no-new-privileges johnnymorganz/stylua:2.7.0@sha256:772fd5ce187aac7d6ecf04db49ebce7f2a02273c7a4674f49c9d92c38aef1229 --check .
+
+  rumdl:
+    name: rumdl
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Markdown
+        uses: rvben/rumdl@237760b9734bb27a55594226f9a5aa91eeb33d90 # v0.4.2
+        with:
+          command: check
+          path: .
+
+  reuse:
+    name: REUSE
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check licensing
+        run: docker run --rm --volume "$PWD:/data:ro" --network none --cap-drop=ALL --security-opt no-new-privileges fsfe/reuse:6.3.0@sha256:2748d04c2adeb747c9a44831bc99a9cbfd7bf7ff6fc371a4b63204944e3e47b6 lint
+
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch LuaUnit
+        run: git submodule update --init external/luaunit
+      - name: Install Lua
+        uses: leafo/gh-actions-lua@32909a2dea0a48c433aec79e7fcd31b4cd55800f # v13.1.0
+        with:
+          luaVersion: "5.5.1"
+      - name: Run unit tests
+        run: lua spec/run.lua
