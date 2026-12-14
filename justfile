@@ -6,11 +6,11 @@
 @default:
   just --list
 
-[doc('Run all tests')]
+[doc('Run all unit tests')]
 test:
     lua spec/run.lua
 
-[doc('Run the e2e suite (live model runs, needs Synthetic auth)')]
+[doc('Run the end-to-end test suite (live model runs)')]
 e2e model:
     E2E_MODEL={{model}} bats e2e
 
