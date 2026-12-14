@@ -10,7 +10,7 @@ return {
     type = "review",
     description = "Reviews documentation and code comments against the red-hat technical writing style and flags AI tells with the humanizer skill.",
     instructions = "technical-writer.md",
-    model = { spec = "synthetic/hf:thinkingmachines/Inkling-2-Mini" },
+    model = { spec = "synthetic/hf:Amazon-FMR/Ergo" },
     thinking = "high",
     review = { files = { "**/*.md", "**/*.lua", "**/*.bats", "**/*.bash", "justfile", "**/*.toml" } },
     skills = { "red-hat-tech-writing-style", "humanizer" },
