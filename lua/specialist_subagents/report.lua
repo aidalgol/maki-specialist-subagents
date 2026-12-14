@@ -320,6 +320,28 @@ local function target_header(r)
     return string.format("%s -- %s%s", head, state, target_flags(r))
 end
 
+-- Bound on how many scope file paths render into reviewer-facing text
+-- (briefs, per-target reports); anything past it collapses into the count
+-- suffix so a large files-basis scope cannot blow up prompt or report size.
+local RENDER_SCOPE_LIMIT = 200
+
+-- Render a scope's file list: at most RENDER_SCOPE_LIMIT paths, then an
+-- honest count suffix. Returns the rendered paths (strings) and the suffix
+-- ("" when nothing was dropped); call sites format — the brief wants one
+-- path per line, the report a joined line.
+function M.render_scope_files(paths)
+    local n = #paths
+    local shown = {}
+    for i = 1, math.min(n, RENDER_SCOPE_LIMIT) do
+        shown[#shown + 1] = tostring(paths[i])
+    end
+    local suffix = ""
+    if n > RENDER_SCOPE_LIMIT then
+        suffix = string.format("... and %d more file(s) (total %d)", n - RENDER_SCOPE_LIMIT, n)
+    end
+    return shown, suffix
+end
+
 -- One target's caller-facing section.
 function M.format_target(r)
     local out = { target_header(r) }
@@ -327,7 +349,12 @@ function M.format_target(r)
         out[#out + 1] = "Error: " .. r.error
     end
     if r.scope_files and #r.scope_files > 0 then
-        out[#out + 1] = "Files: " .. table.concat(r.scope_files, ", ")
+        local paths, more = M.render_scope_files(r.scope_files)
+        local line = "Files: " .. table.concat(paths, ", ")
+        if more ~= "" then
+            line = line .. ", " .. more
+        end
+        out[#out + 1] = line
     end
     if r.claims and #r.claims > 0 then
         out[#out + 1] = "Claims: " .. table.concat(r.claims, ", ")

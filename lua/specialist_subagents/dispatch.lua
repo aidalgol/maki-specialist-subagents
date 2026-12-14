@@ -542,7 +542,8 @@ end
 -- Snapshot for basis = "files": explicit model-supplied paths/globs resolved
 -- against the working tree via maki.fs.glob (gitignore-respecting), not a
 -- filter over the git-changed set. Every path is containment-checked and the
--- set is capped at Config.review_files_cap before any fs use.
+-- glob union is capped at Config.review_files_cap after resolution, before
+-- the fingerprinting reads.
 local function files_snapshot(cwd, scope)
     if not scope.files or #scope.files == 0 then
         return nil, 'basis = "files" needs scope.files'
@@ -1155,11 +1156,15 @@ local function run_target_body(ctx, target, invoker, call, result)
         target.brief,
     }, "\n\n")
     if kind == "review" then
-        local paths = {}
-        for _, f in ipairs(result.scope_files) do
-            paths[#paths + 1] = "- " .. f
+        local paths, more = Report.render_scope_files(result.scope_files)
+        local lines = {}
+        for _, p in ipairs(paths) do
+            lines[#lines + 1] = "- " .. p
         end
-        brief = brief .. "\n\nFiles in review scope:\n" .. table.concat(paths, "\n")
+        if more ~= "" then
+            lines[#lines + 1] = more
+        end
+        brief = brief .. "\n\nFiles in review scope:\n" .. table.concat(lines, "\n")
         if snap.diff_text and #snap.diff_text > 0 then
             brief = brief .. "\n\nCurrent diff:\n" .. snap.diff_text
         end

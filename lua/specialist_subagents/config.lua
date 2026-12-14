@@ -31,10 +31,15 @@ local M = {
     -- overlapping claims) is exempt.
     strict_claims = false,
     -- Max files one files-basis review may resolve (scope.basis = "files" is
-    -- model-supplied explicit paths/globs; the cap keeps a runaway `**/*` from
-    -- blowing up briefs and the ledger). Security control, like every budget
-    -- here: enforced in the dispatch handler, never in prompt text.
-    review_files_cap = 50,
+    -- model-supplied explicit paths/globs). Sized so whole-tree scopes in
+    -- large projects resolve: the last-resort bound on a runaway glob union
+    -- (maki.fs.glob's default limit is no documented guarantee), and the
+    -- bound on the coverage table, which renders one row per resolved file.
+    -- The file-driven parts of a files-basis brief are bounded separately by
+    -- the diff caps and the scope-list render bound (RENDER_SCOPE_LIMIT in
+    -- report.lua); ledger growth by ledger_cap. Security control, like every
+    -- budget here: enforced in the dispatch handler, never in prompt text.
+    review_files_cap = 2000,
     -- Consult answers are the deliverable, so they get a wider cap than the
     -- 2000-char task summary.
     consult_summary_cap = 4000,

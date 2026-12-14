@@ -534,4 +534,54 @@ function TestReport:test_format_coverage_legacy_row_without_verdict_is_unreviewe
     lu.assertStrContains(text, "unparsed")
 end
 
+-- ---------------------------------------------------------------------------
+-- Scope-list render bound: at most 200 paths, then an honest count suffix.
+-- ---------------------------------------------------------------------------
+
+local function numbered_paths(n)
+    local paths = {}
+    for i = 1, n do
+        paths[i] = "src/f" .. i .. ".lua"
+    end
+    return paths
+end
+
+function TestReport:test_render_scope_files_within_limit_renders_all_without_suffix()
+    local shown, suffix = Report.render_scope_files(numbered_paths(200))
+    lu.assertEquals(#shown, 200)
+    lu.assertEquals(shown[1], "src/f1.lua")
+    lu.assertEquals(shown[200], "src/f200.lua")
+    lu.assertEquals(suffix, "")
+end
+
+function TestReport:test_render_scope_files_over_limit_renders_first_200_and_counts_the_rest()
+    local shown, suffix = Report.render_scope_files(numbered_paths(250))
+    lu.assertEquals(#shown, 200)
+    lu.assertEquals(shown[200], "src/f200.lua")
+    lu.assertEquals(suffix, "... and 50 more file(s) (total 250)")
+
+    -- boundary: one past the limit names exactly one dropped file
+    shown, suffix = Report.render_scope_files(numbered_paths(201))
+    lu.assertEquals(#shown, 200)
+    lu.assertEquals(suffix, "... and 1 more file(s) (total 201)")
+end
+
+-- The report's call site joins the rendered paths with ", " and appends the
+-- suffix after another ", ".
+function TestReport:test_format_target_files_line_truncates_with_count_suffix()
+    local text = Report.format_target({
+        specialist = "r",
+        kind = "review",
+        status = "done",
+        verdict = "approve",
+        findings = { { n = 1, text = "x" } },
+        scope_files = numbered_paths(205),
+        chain = {},
+        warnings = {},
+    })
+    lu.assertStrContains(text, "Files: src/f1.lua, ")
+    lu.assertStrContains(text, "src/f200.lua, ... and 5 more file(s) (total 205)")
+    lu.assertNotStrContains(text, "src/f201.lua")
+end
+
 return TestReport

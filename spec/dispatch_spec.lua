@@ -12,6 +12,7 @@
 local lu = require("luaunit")
 
 local TestDispatch = {}
+local Config = require("specialist_subagents.config")
 local Dispatch = require("specialist_subagents.dispatch")
 
 local function ok_policy(target, spec, invoker)
@@ -37,12 +38,18 @@ local function reset_dispatch_state()
     Registry._cache = nil
 end
 
+-- A test that lowers a budget knob (review_files_cap) restores it here, so a
+-- failing assertion cannot leak the change into the methods that follow.
+local saved_review_files_cap
+
 function TestDispatch:setUp()
     reset_dispatch_state()
     _G.maki = nil
+    saved_review_files_cap = Config.review_files_cap
 end
 
 function TestDispatch:tearDown()
+    Config.review_files_cap = saved_review_files_cap
     reset_dispatch_state()
     _G.maki = nil
 end
@@ -305,6 +312,73 @@ function TestDispatch:test_normalize_input_files_basis_round_trips_with_files_in
         scope = { basis = "bogus" },
     })
     lu.assertEquals(targets[1].scope.basis, "changed")
+end
+
+-- A files-basis scope caps its resolved glob union at Config.review_files_cap
+-- after resolution: the surplus is dropped with a warning, never silently.
+-- reviews_lookup runs the same files_snapshot the review dispatch does, so it
+-- carries the cap and the warning.
+function TestDispatch:test_files_basis_scope_truncates_at_review_files_cap_and_warns()
+    local FakeFs = require("fake_fs")
+    Config.review_files_cap = 5
+    local matched = {}
+    for i = 1, 8 do
+        matched[i] = string.format("f%02d.lua", i)
+    end
+    local warnings = {}
+    local content_reads = 0
+    _G.maki = {
+        uv = {
+            cwd = function()
+                return "/tmp/proj"
+            end,
+        },
+        env = {
+            state_dir = function()
+                return "/state"
+            end,
+        },
+        log = {
+            warn = function(msg)
+                warnings[#warnings + 1] = msg
+            end,
+        },
+        fs = {
+            normalize = FakeFs.normalize,
+            joinpath = FakeFs.joinpath,
+            glob = function()
+                return matched
+            end,
+            read = function(path)
+                if path:match("ledger%.json$") then
+                    return nil, "no such file"
+                end
+                content_reads = content_reads + 1
+                return "content of " .. path
+            end,
+        },
+    }
+
+    local text, is_error = Dispatch.reviews_lookup({}, { basis = "files", files = { "*.lua" } })
+
+    lu.assertEquals(is_error, nil)
+    -- the resolved set stops at the cap: the three files past it never reach
+    -- the coverage table, and the cap runs before the fingerprinting reads
+    lu.assertStrContains(text, "0 of 5 file(s) have fresh ledger coverage")
+    lu.assertStrContains(text, "f05.lua")
+    lu.assertNotStrContains(text, "f06.lua")
+    lu.assertEquals(content_reads, 5, "only the kept files are read")
+    lu.assertEquals(#warnings, 1, "the cap is announced, not silent")
+    lu.assertStrContains(warnings[1], "file cap (5) reached; 3 file(s) not included")
+
+    -- negative case: a set exactly at the cap is not truncated and warns nothing
+    Config.review_files_cap = 8
+    warnings = {}
+    content_reads = 0
+    text = Dispatch.reviews_lookup({}, { basis = "files", files = { "*.lua" } })
+    lu.assertStrContains(text, "0 of 8 file(s) have fresh ledger coverage")
+    lu.assertEquals(content_reads, 8, "every file under the cap is read")
+    lu.assertEquals(#warnings, 0, "no cap warning at the bound")
 end
 
 function TestDispatch:test_normalize_input_kind_consult_is_accepted()

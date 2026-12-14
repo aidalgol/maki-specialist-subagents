@@ -346,7 +346,13 @@ Invariants that hold the privileged surface:
 - Model-supplied paths and globs (scope, claims, explicit review paths)
   are normalized, rooted against the project root, and `..`-rejected
   before any git, fs, or glob use; explicit review sets are also contained
-  inside the project root and capped (`review_files_cap`) before use.
+  inside the project root and capped (`review_files_cap`) before use. The
+  cap's default is deliberately high (2000) so whole-tree scopes in large
+  projects resolve, making it a last-resort bound on a runaway glob union
+  and on the coverage table, which renders one row per resolved file; the
+  brief's file list is bounded separately (RENDER_SCOPE_LIMIT in
+  report.lua), the diff by the diff caps, and ledger growth by
+  `ledger_cap`.
 - Registry discovery loads only from the two config-dir `lua/specialists/`
   trees; tool input is never evaluated.
 - The review gate trusts only parsed, known verdict tokens (`approve`,

@@ -430,6 +430,7 @@ require("specialist_subagents").setup({
   strict_claims = false,   -- reject overlapping path claims instead of warning
                            -- (cross-dispatch and cross-specialist; overlap within
                            -- the same dispatch to the same specialist is exempt)
+  review_files_cap = 2000, -- max files one files-basis review may resolve
   ledger_cap = 500,        -- persisted review ledger entries per project
   permission_relay = true, -- show specialist permission prompts in the parent UI
   allow_background = true, -- allow background delegate calls (receipt now, report as a message)
