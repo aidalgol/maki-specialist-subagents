@@ -279,7 +279,7 @@ The suite itself:
 - Every bug fixed in this repository gains a failing-first case, written
   before the fix lands, when the fixed behaviour does not need the Maki
   API. Host-dependent fixes are additionally verified against the
-  checklist in [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing). Prefer
+  checklist in [`TESTING.md`](./TESTING.md#manual-test-list). Prefer
   regression fixtures over prose: when a parsing or formatting bug is
   fixed, check in the incident's raw input and assert on the parsed output
   (see the parse-gap fixture in `spec/report_spec.lua`).
@@ -290,7 +290,7 @@ The suite itself:
   the version of Maki corresponding with `min_maki_version` in
   `plugin.toml`. When the documentation does not cover the behaviour a test
   needs, leave that behaviour unstubbed and verify it against the checklist in
-  [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing) instead. Bumping
+  [`TESTING.md`](./TESTING.md#manual-test-list) instead. Bumping
   `min_maki_version` invalidates the basis of every existing stub, so
   re-check them against the new version's documentation. The no-host guard
   test in `spec/dispatch_spec.lua` is the pattern for a spec that runs
@@ -300,7 +300,7 @@ The suite itself:
   their negative cases. A control without its negative case is a bug.
 
 Session-bound behaviour is not unit-tested; verify it manually against the
-checklist in [`CONTRIBUTING.md`](./CONTRIBUTING.md#testing).
+checklist in [`TESTING.md`](./TESTING.md#manual-test-list).
 
 ## Permissions
 
