@@ -51,6 +51,106 @@ function TestReport:test_verdict_non_string_input_never_raises()
     lu.assertEquals(Report.parse_verdict(42), nil)
 end
 
+-- The full three-verdict contract: hyphenated and spaced aliases normalize
+-- to the canonical tokens the review gate checks.
+function TestReport:test_verdict_all_three_canonical_tokens_and_variants()
+    local cases = {
+        { "VERDICT: approve", "approve" },
+        { "VERDICT: approved", "approve" },
+        { "VERDICT: approve-with-suggestions", "approve-with-suggestions" },
+        { "VERDICT: approve with suggestions", "approve-with-suggestions" },
+        { "VERDICT: approved-with-suggestions", "approve-with-suggestions" },
+        { "VERDICT: approved with suggestions", "approve-with-suggestions" },
+        { "VERDICT: request-changes", "request-changes" },
+        { "VERDICT: request changes", "request-changes" },
+        { "VERDICT: changes-requested", "request-changes" },
+        { "VERDICT: changes requested", "request-changes" },
+    }
+    for _, case in ipairs(cases) do
+        lu.assertEquals(Report.parse_verdict(case[1]), case[2], case[1])
+    end
+end
+
+-- Regression pin: the longer spaced alias must not collapse to its prefix
+-- token `approve`, including when prose follows it on the line.
+function TestReport:test_verdict_approve_with_suggestions_never_collapses_to_approve()
+    lu.assertEquals(Report.parse_verdict("VERDICT: approve with suggestions"), "approve-with-suggestions")
+    lu.assertEquals(Report.parse_verdict("VERDICT: approve with suggestions (minor nits)"), "approve-with-suggestions")
+    lu.assertEquals(
+        Report.parse_verdict("VERDICT: approve with suggestions because wording only"),
+        "approve-with-suggestions"
+    )
+    lu.assertNotEquals(Report.parse_verdict("VERDICT: approve with suggestions"), "approve")
+end
+
+-- Regression pin: punctuation straight after a spaced alias ends the alias,
+-- so trailing prose or an exclamation mark never collapses the verdict to
+-- its short prefix token.
+function TestReport:test_verdict_spaced_alias_before_punctuation()
+    lu.assertEquals(
+        Report.parse_verdict("VERDICT: approve with suggestions, mostly wording"),
+        "approve-with-suggestions"
+    )
+    lu.assertEquals(Report.parse_verdict("VERDICT: approve with suggestions!"), "approve-with-suggestions")
+end
+
+function TestReport:test_verdict_unknown_tokens_are_rejected()
+    for _, token in ipairs({
+        "maybe",
+        "needs-work",
+        "suggestions",
+        "approved-ish",
+        "approve-with-suggestions-extra",
+        "approve with suggestions-extra",
+    }) do
+        lu.assertEquals(Report.parse_verdict("VERDICT: " .. token), nil, token)
+    end
+end
+
+-- Canonical verdict vocabulary shared with dispatch: only the three canonical
+-- tokens count, and precedence ranks them worst-wins.
+function TestReport:test_is_known_verdict_accepts_only_the_three_canonical_tokens()
+    for _, token in ipairs({ "approve", "approve-with-suggestions", "request-changes" }) do
+        lu.assertTrue(Report.is_known_verdict(token), token)
+    end
+    for _, token in ipairs({
+        "approved",
+        "approve with suggestions",
+        "approved-with-suggestions",
+        "request changes",
+        "changes-requested",
+        "APPROVE",
+        "maybe",
+        "",
+    }) do
+        lu.assertFalse(Report.is_known_verdict(token), token)
+    end
+    for _, value in ipairs({ 42, true, {}, function() end }) do
+        lu.assertFalse(Report.is_known_verdict(value), tostring(value))
+    end
+    lu.assertFalse(Report.is_known_verdict(nil), "nil is not a known verdict")
+end
+
+function TestReport:test_verdict_precedence_ranks_canonical_tokens_and_nils_others()
+    lu.assertEquals(Report.verdict_precedence("approve"), 0)
+    lu.assertEquals(Report.verdict_precedence("approve-with-suggestions"), 1)
+    lu.assertEquals(Report.verdict_precedence("request-changes"), 2)
+    for _, value in ipairs({
+        "approved",
+        "approve with suggestions",
+        "request changes",
+        "maybe",
+        "APPROVE",
+        "",
+        42,
+        true,
+        {},
+    }) do
+        lu.assertNil(Report.verdict_precedence(value), tostring(value))
+    end
+    lu.assertNil(Report.verdict_precedence(nil))
+end
+
 function TestReport:test_findings_numbered_block()
     local f = Report.parse_findings("FINDINGS:\n1. first\n2. second")
     lu.assertEquals(#f, 2)
@@ -113,6 +213,192 @@ function TestReport:test_findings_bold_anchor_quoting_marker_word_is_stored()
     lu.assertEquals(#f, 1)
     lu.assertStrContains(f[1].text, "a:9 — ")
     lu.assertStrContains(f[1].text, "must emit FINDINGS: before")
+end
+
+-- Ranked finding contract: group headers and prefixed IDs become
+-- { id, severity, text } rows in input order.
+function TestReport:test_findings_ranked_group_headers_and_prefixed_ids_parse_to_rows()
+    local f = Report.parse_findings(table.concat({
+        "SUMMARY: ranked tail",
+        "FINDINGS:",
+        "BLOCKING:",
+        "B1. blocking one",
+        "HIGH:",
+        "H2 high two",
+        "MEDIUM:",
+        "M3) medium three",
+        "LOW:",
+        "L4: low four",
+        "NIT:",
+        "N5. nit five",
+        "VERDICT: request-changes",
+    }, "\n"))
+    lu.assertEquals(f, {
+        { id = "B1", severity = "blocking", text = "blocking one" },
+        { id = "H2", severity = "high", text = "high two" },
+        { id = "M3", severity = "medium", text = "medium three" },
+        { id = "L4", severity = "low", text = "low four" },
+        { id = "N5", severity = "nit", text = "nit five" },
+    })
+end
+
+function TestReport:test_findings_markdown_rank_header_and_lowercase_id_normalize()
+    local f = Report.parse_findings(table.concat({
+        "FINDINGS:",
+        "**HIGH:**",
+        "- h2. lower id",
+    }, "\n"))
+    lu.assertEquals(f, { { id = "H2", severity = "high", text = "lower id" } })
+end
+
+-- Unnumbered finding-shaped items under a rank header inherit that rank and
+-- take the next generated ID for the group; explicit IDs advance the
+-- per-group counter so generated IDs do not collide.
+function TestReport:test_findings_unnumbered_items_inherit_group_rank_with_generated_ids()
+    local f = Report.parse_findings(table.concat({
+        "FINDINGS:",
+        "BLOCKING:",
+        "B4. explicit blocking",
+        "- bullet blocking",
+        "**file.lua:1** — bold blocking",
+        "1. legacy numbered blocking",
+        "HIGH:",
+        "- bullet high",
+    }, "\n"))
+    lu.assertEquals(#f, 5)
+    lu.assertEquals(f[1], { id = "B4", severity = "blocking", text = "explicit blocking" })
+    lu.assertEquals(f[2], { id = "B5", severity = "blocking", text = "bullet blocking" })
+    lu.assertEquals(f[3].id, "B6")
+    lu.assertEquals(f[3].severity, "blocking")
+    lu.assertStrContains(f[3].text, "file.lua:1")
+    lu.assertStrContains(f[3].text, "bold blocking")
+    lu.assertEquals(f[4], { id = "B7", severity = "blocking", text = "legacy numbered blocking" })
+    lu.assertEquals(f[5], { id = "H1", severity = "high", text = "bullet high" })
+end
+
+function TestReport:test_findings_ids_infer_rank_without_group_header()
+    local f = Report.parse_findings(table.concat({
+        "FINDINGS:",
+        "H2. high one",
+        "B1. blocking one",
+    }, "\n"))
+    lu.assertEquals(f, {
+        { id = "H2", severity = "high", text = "high one" },
+        { id = "B1", severity = "blocking", text = "blocking one" },
+    })
+end
+
+-- Group headers belong to the findings block and keep it open even after a
+-- blank line; a blank only separates prose from the block.
+function TestReport:test_findings_rank_headers_do_not_close_block_across_blank_lines()
+    local f = Report.parse_findings(table.concat({
+        "FINDINGS:",
+        "BLOCKING:",
+        "B1. first",
+        "",
+        "HIGH:",
+        "H1. second",
+        "",
+        "- inherited high bullet",
+        "LOW:",
+        "",
+        "L2. third low",
+    }, "\n"))
+    lu.assertEquals(f, {
+        { id = "B1", severity = "blocking", text = "first" },
+        { id = "H1", severity = "high", text = "second" },
+        { id = "H2", severity = "high", text = "inherited high bullet" },
+        { id = "L2", severity = "low", text = "third low" },
+    })
+end
+
+-- A finding-shaped line wins over section-marker and rank-header matching,
+-- so a finding that quotes VERDICT:, HIGH:, or FINDINGS: is stored rather
+-- than closing the block.
+function TestReport:test_findings_lines_quoting_section_or_rank_words_stay_findings()
+    local f = Report.parse_findings(table.concat({
+        "FINDINGS:",
+        "HIGH:",
+        "- must end with VERDICT: approve",
+        "H2. must not contain HIGH: header text",
+        "**a.lua:9** — quotes FINDINGS: and VERDICT: request-changes",
+    }, "\n"))
+    lu.assertEquals(#f, 3)
+    lu.assertEquals(f[1], { id = "H1", severity = "high", text = "must end with VERDICT: approve" })
+    lu.assertEquals(f[2], { id = "H2", severity = "high", text = "must not contain HIGH: header text" })
+    lu.assertEquals(f[3].id, "H3")
+    lu.assertEquals(f[3].severity, "high")
+    lu.assertStrContains(f[3].text, "quotes FINDINGS: and VERDICT: request-changes")
+end
+
+-- Unknown rank labels and malformed ID prefixes never gain severity or id
+-- metadata: non-finding lines are ignored, legacy shapes still parse.
+function TestReport:test_findings_unknown_rank_labels_and_malformed_ids_add_no_metadata()
+    local f = Report.parse_findings(table.concat({
+        "FINDINGS:",
+        "CRITICAL:",
+        "C1. unknown label item",
+        "X1. unknown prefix",
+        "B. missing number",
+        "B1x malformed suffix",
+        "B1",
+        "1. legacy numbered",
+        "- legacy bullet",
+    }, "\n"))
+    lu.assertEquals(f, {
+        { n = 1, text = "legacy numbered" },
+        { n = 2, text = "legacy bullet" },
+    })
+    for _, row in ipairs(f) do
+        lu.assertNil(row.id)
+        lu.assertNil(row.severity)
+    end
+    for _, line in ipairs({ "X1. x", "B. x", "B1x x", "B1" }) do
+        lu.assertEquals(#Report.parse_findings("FINDINGS:\n" .. line), 0, line)
+    end
+end
+
+-- Regression: an unknown rank header resets group inheritance, so following
+-- unnumbered items never inherit the previous group's rank or generated ID.
+function TestReport:test_findings_unknown_rank_header_does_not_leak_previous_rank()
+    local f = Report.parse_findings(table.concat({
+        "FINDINGS:",
+        "NIT:",
+        "N1. nit item",
+        "BLOCKER:",
+        "- critical thing",
+    }, "\n"))
+    lu.assertEquals(f, {
+        { id = "N1", severity = "nit", text = "nit item" },
+        { n = 2, text = "critical thing" },
+    })
+    lu.assertNil(f[2].severity)
+    lu.assertNil(f[2].id)
+end
+
+-- Blank-line behavior around an unknown header-shaped line: without a blank
+-- the block stays open with no current rank; after a blank the unknown line
+-- closes the block.
+function TestReport:test_findings_unknown_header_blank_line_behavior()
+    local open = Report.parse_findings(table.concat({
+        "FINDINGS:",
+        "NIT:",
+        "N1. nit item",
+        "BLOCKER:",
+        "- critical thing",
+    }, "\n"))
+    lu.assertEquals(#open, 2)
+
+    -- whitespace-only blank line: the line splitter drops zero-length lines
+    local closed = Report.parse_findings(table.concat({
+        "FINDINGS:",
+        "NIT:",
+        "N1. nit item",
+        " ",
+        "BLOCKER:",
+        "- critical thing",
+    }, "\n"))
+    lu.assertEquals(closed, { { id = "N1", severity = "nit", text = "nit item" } })
 end
 
 function TestReport:test_summary_inline()
@@ -260,6 +546,183 @@ function TestReport:test_format_coverage_renders_multi_specialist_rows()
             or text:find("solo%-reviewer%s+approve$") ~= nil
             or text:find("solo%-reviewer%s+approve") ~= nil
     )
+end
+
+-- Rendering canonicalizes rank headers and IDs from severity and position:
+-- input order, model-written IDs, and empty groups never choose the output.
+function TestReport:test_format_target_groups_ranked_findings_canonically_and_renumbers()
+    local text = Report.format_target({
+        specialist = "r",
+        kind = "review",
+        status = "done",
+        verdict = "request-changes",
+        findings = {
+            { id = "N5", severity = "nit", text = "nit text" },
+            { id = "B9", severity = "blocking", text = "first block" },
+            { id = "H7", severity = "high", text = "high text" },
+            { id = "B12", severity = "blocking", text = "second block" },
+            { id = "M9", severity = "medium", text = "medium text" },
+            { id = "L8", severity = "low", text = "low text" },
+        },
+        summary = "s",
+        scope_files = {},
+        chain = {},
+        warnings = {},
+    })
+    local expected_order = {
+        "BLOCKING:",
+        "B1. first block",
+        "B2. second block",
+        "HIGH:",
+        "H1. high text",
+        "MEDIUM:",
+        "M1. medium text",
+        "LOW:",
+        "L1. low text",
+        "NIT:",
+        "N1. nit text",
+    }
+    local previous = 0
+    for _, line in ipairs(expected_order) do
+        local pos = text:find(line, 1, true)
+        lu.assertNotNil(pos, "expected output line: " .. line)
+        lu.assertTrue(pos > previous, "line out of canonical order: " .. line)
+        previous = pos
+    end
+    for _, model_id in ipairs({ "B9", "B12", "H7", "M9", "L8", "N5" }) do
+        lu.assertNotStrContains(text, model_id)
+    end
+end
+
+function TestReport:test_format_target_omits_empty_ranked_groups()
+    local text = Report.format_target({
+        specialist = "r",
+        kind = "review",
+        status = "done",
+        verdict = "approve-with-suggestions",
+        findings = { { id = "H1", severity = "high", text = "only high" } },
+        summary = "s",
+        scope_files = {},
+        chain = {},
+        warnings = {},
+    })
+    lu.assertStrContains(text, "HIGH:\nH1. only high")
+    for _, empty in ipairs({ "BLOCKING:", "MEDIUM:", "LOW:", "NIT:" }) do
+        lu.assertNotStrContains(text, empty)
+    end
+end
+
+function TestReport:test_format_target_keeps_legacy_numbered_list_without_ranked_findings()
+    local text = Report.format_target({
+        specialist = "r",
+        kind = "review",
+        status = "done",
+        verdict = "request-changes",
+        findings = {
+            { n = 1, text = "legacy one" },
+            { n = 2, text = "legacy two" },
+        },
+        summary = "s",
+        scope_files = {},
+        chain = {},
+        warnings = {},
+    })
+    lu.assertStrContains(text, "\n 1. legacy one\n 2. legacy two")
+    for _, header in ipairs({ "BLOCKING:", "HIGH:", "MEDIUM:", "LOW:", "NIT:" }) do
+        lu.assertNotStrContains(text, header)
+    end
+end
+
+-- Mixed canonical ranked rows and legacy/non-canonical rows all render:
+-- canonical groups are ordered and renumbered, while remaining rows keep the
+-- legacy numbered form without leaking unknown severity labels or model IDs.
+function TestReport:test_format_target_renders_mixed_ranked_and_legacy_findings()
+    local text = Report.format_target({
+        specialist = "r",
+        kind = "review",
+        status = "done",
+        verdict = "request-changes",
+        findings = {
+            { id = "N5", severity = "nit", text = "ranked nit" },
+            { n = 7, text = "numbered legacy" },
+            { id = "H9", severity = "high", text = "ranked high" },
+            { text = "unnumbered legacy" },
+            { id = "C7", severity = "critical", text = "weird severity row" },
+        },
+        summary = "s",
+        scope_files = {},
+        chain = {},
+        warnings = {},
+    })
+    lu.assertStrContains(text, "\nHIGH:\nH1. ranked high\nNIT:\nN1. ranked nit\n")
+    lu.assertStrContains(text, "\n 7. numbered legacy\n 2. unnumbered legacy\n 3. weird severity row\n")
+    for _, model_id in ipairs({ "H9", "N5", "C7" }) do
+        lu.assertNotStrContains(text, model_id)
+    end
+    lu.assertNotStrContains(text, "CRITICAL:")
+    lu.assertNotStrContains(text, "critical")
+end
+
+-- parse_review keeps the summary handler and raw fallback alongside ranked
+-- findings.
+function TestReport:test_parse_review_ranked_tail_and_raw_fallback()
+    local p = Report.parse_review(table.concat({
+        "Summary prose.",
+        "SUMMARY: one high issue",
+        "FINDINGS:",
+        "LOW:",
+        "L1. low item",
+        "HIGH:",
+        "H1. high item",
+        "BLOCKING:",
+        "B1. blocking item",
+        "VERDICT: request-changes",
+    }, "\n"))
+    lu.assertEquals(p.known, true)
+    lu.assertEquals(p.verdict, "request-changes")
+    lu.assertEquals(p.summary, "one high issue")
+    lu.assertEquals(#p.findings, 3)
+    lu.assertEquals(p.findings[1].severity, "low")
+    lu.assertEquals(p.findings[2].severity, "high")
+    lu.assertEquals(p.findings[3].severity, "blocking")
+
+    local rendered = Report.format_target({
+        specialist = "r",
+        kind = "review",
+        status = "done",
+        verdict = p.verdict,
+        findings = p.findings,
+        summary = p.summary,
+        scope_files = {},
+        chain = {},
+        warnings = {},
+    })
+    lu.assertStrContains(rendered, "\nBLOCKING:\nB1. blocking item\nHIGH:\nH1. high item\nLOW:\nL1. low item\n")
+
+    local raw = Report.parse_review("this model ignored the contract entirely")
+    lu.assertEquals(raw.known, false)
+    lu.assertEquals(raw.findings, {})
+    lu.assertEquals(raw.raw, "this model ignored the contract entirely")
+end
+
+function TestReport:test_format_coverage_longer_verdict_column_is_not_truncated_or_misaligned()
+    local text = Report.format_coverage({
+        {
+            path = "lua/x.lua",
+            reviewers = {
+                { specialist = "lua-code-reviewer", verdict = "approve-with-suggestions" },
+            },
+        },
+        {
+            path = "lua/y.lua",
+            specialist = "lua-code-reviewer",
+            verdict = "approve-with-suggestions",
+            cached = true,
+        },
+    }, nil)
+    local row = string.format(" %-46s %-24s %s", "lua/x.lua", "lua-code-reviewer", "approve-with-suggestions")
+    lu.assertTrue(text:find(row, 1, true) ~= nil, "longer verdict keeps the row alignment intact")
+    lu.assertStrContains(text, "approve-with-suggestions (CACHED)")
 end
 
 function TestReport:test_format_aggregate_consult_result_renders_without_review_machinery()

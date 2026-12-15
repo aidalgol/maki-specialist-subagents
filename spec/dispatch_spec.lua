@@ -295,6 +295,44 @@ function TestDispatch:test_review_cache_verdict_less_ledger_entries_are_cache_mi
     end
 end
 
+-- Regression: only the three canonical verdict tokens satisfy the review
+-- cache. A persisted non-canonical verdict or alias is a cache miss, while a
+-- canonical verdict is a hit.
+function TestDispatch:test_review_cache_non_canonical_verdicts_are_cache_misses()
+    local Ledger = require("specialist_subagents.ledger")
+    local state = Ledger.new_state()
+    local snap = { files = { { path = "a.lua", fingerprint = "fp1" } } }
+    local ctx = Ledger.context_key(snap.files)
+    local target = { specialist = "r", kind = "review", scope = { files = {} } }
+    local spec = { name = "r" }
+
+    for _, verdict in ipairs({ "maybe", "approved", "approve with suggestions", "request changes" }) do
+        Ledger.record(state, {
+            specialist = "r",
+            path = "a.lua",
+            fingerprint = "fp1",
+            context = ctx,
+            verdict = verdict,
+        })
+        local files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
+        lu.assertEquals(#files, 1)
+        lu.assertEquals(#cached, 0, verdict .. " is not a cache hit")
+        lu.assertNil(files[1].cached, verdict .. " is a cache miss")
+    end
+    for _, verdict in ipairs({ "approve", "approve-with-suggestions", "request-changes" }) do
+        Ledger.record(state, {
+            specialist = "r",
+            path = "a.lua",
+            fingerprint = "fp1",
+            context = ctx,
+            verdict = verdict,
+        })
+        local files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
+        lu.assertEquals(#cached, 1, verdict .. " is a cache hit")
+        lu.assertEquals(files[1].cached.verdict, verdict)
+    end
+end
+
 function TestDispatch:test_normalize_input_files_basis_round_trips_with_files_intact()
     local targets, err = Dispatch.normalize_input({
         specialist = "r",
@@ -509,6 +547,173 @@ function TestDispatch:test_full_cache_hit_replays_cached_findings()
     lu.assertEquals(verdict, "request-changes")
     lu.assertEquals(#findings, 1)
     lu.assertStrContains(findings[1].text, "[a.lua] fix x")
+end
+
+-- combined_verdict merges per-file verdicts with worst-wins precedence:
+-- request-changes > approve-with-suggestions > approve, independent of order.
+function TestDispatch:test_combined_verdict_worst_verdict_wins_all_orderings()
+    local cases = {
+        { { "approve", "approve-with-suggestions", "request-changes" }, "request-changes" },
+        { { "approve", "request-changes", "approve-with-suggestions" }, "request-changes" },
+        { { "approve-with-suggestions", "approve", "request-changes" }, "request-changes" },
+        { { "approve-with-suggestions", "request-changes", "approve" }, "request-changes" },
+        { { "request-changes", "approve", "approve-with-suggestions" }, "request-changes" },
+        { { "request-changes", "approve-with-suggestions", "approve" }, "request-changes" },
+        { { "approve", "approve-with-suggestions" }, "approve-with-suggestions" },
+        { { "approve-with-suggestions", "approve" }, "approve-with-suggestions" },
+        { { "approve-with-suggestions", "approve-with-suggestions" }, "approve-with-suggestions" },
+        { { "approve", "approve" }, "approve" },
+        { { "approve", "request-changes" }, "request-changes" },
+        { { "request-changes", "approve" }, "request-changes" },
+        { { "approve-with-suggestions", "request-changes" }, "request-changes" },
+        { { "request-changes", "approve-with-suggestions" }, "request-changes" },
+    }
+    for _, case in ipairs(cases) do
+        local entries = {}
+        for i, verdict in ipairs(case[1]) do
+            entries[i] = { path = "p" .. i, verdict = verdict, findings = {} }
+        end
+        lu.assertEquals(Dispatch._combined_verdict(entries), case[2], table.concat(case[1], ", "))
+    end
+    lu.assertEquals(Dispatch._combined_verdict({}), "approve", "empty defaults to approve")
+end
+
+-- Cache replay preserves ranked finding identity (id and severity) while
+-- prefixing text with the entry's path; legacy rows still produce { n, text }.
+function TestDispatch:test_combined_verdict_replays_ranked_and_legacy_findings_with_path_prefix()
+    local verdict, findings = Dispatch._combined_verdict({
+        {
+            path = "a.lua",
+            verdict = "approve-with-suggestions",
+            findings = {
+                { id = "H2", severity = "high", text = "fix high" },
+                { id = "N1", severity = "nit", text = "nit wording" },
+            },
+        },
+        {
+            path = "b.lua",
+            verdict = "approve",
+            findings = { { n = 5, text = "legacy item" } },
+        },
+    })
+    lu.assertEquals(verdict, "approve-with-suggestions")
+    lu.assertEquals(findings, {
+        { id = "H2", severity = "high", text = "[a.lua] fix high" },
+        { id = "N1", severity = "nit", text = "[a.lua] nit wording" },
+        { n = 1, text = "[b.lua] legacy item" },
+    })
+end
+
+-- reviews_lookup renders the longer approve-with-suggestions verdict in its
+-- column without truncation or misalignment.
+function TestDispatch:test_reviews_lookup_renders_approve_with_suggestions_without_truncation()
+    local Ledger = require("specialist_subagents.ledger")
+    local Git = require("specialist_subagents.git")
+    local FakeFs = require("fake_fs")
+    local content = "content of /tmp/proj/a.lua"
+    local fingerprint = Git.fnv1a(content)
+    local context = Ledger.context_key({ { path = "a.lua", fingerprint = fingerprint } })
+    local state = Ledger.new_state()
+    Ledger.record(state, {
+        specialist = "lua-code-reviewer",
+        path = "a.lua",
+        fingerprint = fingerprint,
+        context = context,
+        verdict = "approve-with-suggestions",
+    })
+    Dispatch._state.ledgers["/tmp/proj"] = state
+    _G.maki = {
+        uv = {
+            cwd = function()
+                return "/tmp/proj"
+            end,
+        },
+        env = {
+            state_dir = function()
+                return "/state"
+            end,
+        },
+        log = {
+            warn = function() end,
+        },
+        fs = {
+            normalize = FakeFs.normalize,
+            joinpath = FakeFs.joinpath,
+            glob = function()
+                return { "a.lua" }
+            end,
+            read = function(path)
+                if path:match("ledger%.json$") then
+                    return nil, "no such file"
+                end
+                return content
+            end,
+        },
+    }
+
+    local text, is_error = Dispatch.reviews_lookup({}, { basis = "files", files = { "*.lua" } })
+    lu.assertEquals(is_error, nil)
+    lu.assertStrContains(text, "1 of 1 file(s) have fresh ledger coverage")
+    local row_prefix = string.format(" %-46s %-24s %-24s ", "a.lua", "lua-code-reviewer", "approve-with-suggestions")
+    lu.assertTrue(text:find(row_prefix, 1, true) ~= nil, "verdict row keeps its column alignment")
+    lu.assertStrContains(text, "(age unknown)")
+end
+
+-- Regression: a persisted non-canonical verdict is not fresh coverage and
+-- renders as "unparsed" rather than echoing the unknown token.
+function TestDispatch:test_reviews_lookup_non_canonical_verdict_is_unparsed_not_fresh()
+    local Ledger = require("specialist_subagents.ledger")
+    local Git = require("specialist_subagents.git")
+    local FakeFs = require("fake_fs")
+    local content = "content of /tmp/proj/a.lua"
+    local fingerprint = Git.fnv1a(content)
+    local context = Ledger.context_key({ { path = "a.lua", fingerprint = fingerprint } })
+    local state = Ledger.new_state()
+    Ledger.record(state, {
+        specialist = "lua-code-reviewer",
+        path = "a.lua",
+        fingerprint = fingerprint,
+        context = context,
+        verdict = "maybe",
+    })
+    Dispatch._state.ledgers["/tmp/proj"] = state
+    _G.maki = {
+        uv = {
+            cwd = function()
+                return "/tmp/proj"
+            end,
+        },
+        env = {
+            state_dir = function()
+                return "/state"
+            end,
+        },
+        log = {
+            warn = function() end,
+        },
+        fs = {
+            normalize = FakeFs.normalize,
+            joinpath = FakeFs.joinpath,
+            glob = function()
+                return { "a.lua" }
+            end,
+            read = function(path)
+                if path:match("ledger%.json$") then
+                    return nil, "no such file"
+                end
+                return content
+            end,
+        },
+    }
+
+    local text, is_error = Dispatch.reviews_lookup({}, { basis = "files", files = { "*.lua" } })
+    lu.assertEquals(is_error, nil)
+    lu.assertStrContains(text, "0 of 1 file(s) have fresh ledger coverage")
+    lu.assertStrContains(text, "unparsed")
+    lu.assertNotStrContains(text, "maybe")
+    lu.assertStrContains(text, "stale context")
+    local row_prefix = string.format(" %-46s %-24s %-24s ", "a.lua", "lua-code-reviewer", "unparsed")
+    lu.assertTrue(text:find(row_prefix, 1, true) ~= nil, "unknown verdict renders as unparsed")
 end
 
 -- _resolve_review_files returns the review context as a third value: the

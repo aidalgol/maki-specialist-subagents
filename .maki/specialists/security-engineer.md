@@ -91,17 +91,24 @@ SECURITY.md before you review.
    model and thinking clamps pass through. Flag hard-coded `mcp = true`,
    ignored clamps, or hygiene violations.
 9. **Review reports and ledger integrity.** Review report text is untrusted
-   model output. Only canonicalized known verdicts (`approve`,
-   `request-changes`) satisfy a review gate; a missing or unknown verdict
-   satisfies nothing and is a cache miss. Findings, summaries, and raw prose
-   are not sanitized, and raw report retention is bounded to the first 4000
-   characters and subject to `ledger_cap` eviction. Fresh coverage
+   model output. Canonicalized known verdicts (`approve`,
+   `approve-with-suggestions`, `request-changes`) count as parsed review
+   coverage; a missing or unknown verdict counts as nothing and is a cache
+   miss. Parsed finding severity (`blocking`, `high`, `medium`, `low`, `nit`)
+   and finding IDs are canonicalized display metadata, still untrusted data:
+   unknown labels and malformed prefixes never become severity metadata, and
+   only the verdict counts as review coverage and determines whether the
+   completion gate is satisfied. Only `approve` and `approve-with-suggestions`
+   satisfy the completion gate (once coverage is complete);
+   `request-changes` leaves blocking findings unresolved. Findings, summaries,
+   and raw prose are not sanitized, and raw report retention is bounded to the
+   first 4000 characters and subject to `ledger_cap` eviction. Fresh coverage
    requires a recorded verdict, matching content fingerprint, and matching
    review-scope context. The ledger is a cache of parsed review results, not
    a correctness proof, tamper-proof audit log, or hard completion gate;
-   corrupt or unreadable state leads to re-review. Flag any stored
-   gate-satisfying content that is not a known verdict, and any claim that
-   the ledger proves more than coverage.
+   corrupt or unreadable state leads to re-review. Flag any stored content
+   that counts as coverage or satisfies the completion gate without a known
+   verdict, and any claim that the ledger proves more than coverage.
 10. **Budgets are handler-enforced resource controls:** per-turn
     delegation budget, concurrency cap, review depth cap, iteration cap —
     flag any budget that would not be enforced in a handler. Not every

@@ -279,8 +279,22 @@ your project's `AGENTS.md` (or instructions):
 > Before finishing, dispatch the relevant area specialists in one `delegate`
 > `targets` call (your judgment; see `specialist_reviews` for prior
 > coverage). Completion requires the report's coverage table to show every
-> changed file passing, with no `UNCOVERED` entries. Previously reviewed
-> content returns instantly from the ledger.
+> changed file passing, with no `UNCOVERED` entries, and the verdict to
+> satisfy the verdict condition. All three canonical verdicts count as parsed
+> review coverage; a missing or unknown verdict counts as nothing and is a
+> cache miss. Only `approve` and `approve-with-suggestions` satisfy the
+> completion gate (once coverage is complete); `request-changes` leaves
+> blocking findings unresolved. Report remaining findings to the user instead
+> of fixing them or rerunning the review. Previously reviewed content returns
+> instantly from the ledger.
+
+Review reports group findings as `BLOCKING`, `HIGH`, `MEDIUM`, `LOW`, and
+`NIT`, numbered per group (`B1.`, `H1.`, `M1.`, `L1.`, `N1.`). Assign
+`request-changes` when the report has at least one blocking finding,
+`approve-with-suggestions` when the report has no blocking findings and at
+least one other finding, and `approve` when the report has no findings.
+Lower-ranked findings do not make the verdict `request-changes`; report them
+to the user instead of fixing them or rerunning the review.
 
 The gate relies on both the dedup and the audit: the model chooses whom to
 invoke, and the harness computes what was missed. A final re-review of

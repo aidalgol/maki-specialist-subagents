@@ -119,7 +119,7 @@ function M.render(buf, cwd, dispatch_state)
             local e = ledger.entries[ledger.order[i]]
             if e then
                 rows[#rows + 1] = string.format(
-                    "  %-44s %-22s %-16s %s ago",
+                    "  %-44s %-22s %-24s %s ago",
                     e.path,
                     e.specialist,
                     e.verdict or "unparsed",

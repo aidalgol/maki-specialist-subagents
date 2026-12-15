@@ -191,10 +191,13 @@ sections that govern its work. Cover the following areas:
 - **Role.** One short paragraph: what this specialist is and what it owns.
 - **Scope.** What to check, and what is out of scope. For reviewers, keep the
   globs in `review.files` consistent with the scope you describe here.
-- **Report format.** Say what a report must contain. Review reports need a
-  verdict, a coverage table over the changed files, and explicit `UNCOVERED`
-  lines for changed files the scope did not cover — the harness audits
-  coverage against that table.
+- **Report format.** Say what a report must contain. Review reports get a
+  harness-injected machine-readable tail: `SUMMARY:`, grouped `FINDINGS:`
+  (`BLOCKING:`, `HIGH:`, `MEDIUM:`, `LOW:`, `NIT:` with `B1.`, `H1.`, `M1.`,
+  `L1.`, `N1.` IDs), and one of three verdicts (`approve`,
+  `approve-with-suggestions`, `request-changes`). Do not repeat that contract
+  in the instruction file; the harness computes coverage and prints the
+  coverage table and any `UNCOVERED` lines.
 - **Style.** Imperative and concise. Specialists are workers, not conversationalists.
 
 Project rules stay in project documentation. Define the agent-specific

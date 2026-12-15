@@ -486,6 +486,23 @@ function TestLedger:test_context_key_order_independent_and_scope_sensitive()
     }), "removing a scope member changes the context")
 end
 
+-- context_key carries the report-contract version, so entries cached under
+-- the legacy unversioned hash (sorted path\0fingerprint pairs) are stale.
+function TestLedger:test_context_key_includes_report_contract_version()
+    local fixture = {
+        { path = "a.lua", fingerprint = "fp1" },
+        { path = "b.lua", fingerprint = "fp2" },
+    }
+    local legacy_parts = {}
+    for _, f in ipairs(fixture) do
+        legacy_parts[#legacy_parts + 1] = f.path .. "\0" .. f.fingerprint
+    end
+    table.sort(legacy_parts)
+    local legacy = Git.fnv1a(table.concat(legacy_parts, "\0"))
+    lu.assertNotEquals(Ledger.context_key(fixture), legacy, "report-contract version salts the context key")
+    lu.assertNotEquals(Ledger.context_key({}), Git.fnv1a(""), "the empty-scope context is versioned too")
+end
+
 -- A hit requires the file's own fingerprint AND the review context: a
 -- sibling change (with the file unchanged) and the file's own change both
 -- miss, even though the entry itself is intact.
@@ -990,6 +1007,42 @@ function TestLedger:test_persist_then_load_state_round_trips_entries()
         lu.assertEquals(hit.raw, "RAW VALID")
         lu.assertEquals(hit.ts, 42)
         lu.assertEquals(hit.findings[1].text, "fix x")
+    end)
+end
+
+-- Persist/load round trip preserves ranked finding rows (id, severity, text)
+-- alongside legacy { n, text } rows.
+function TestLedger:test_persist_then_load_state_round_trips_ranked_and_legacy_findings()
+    local env = new_env()
+    with_maki(env, function()
+        local state = Ledger.new_state()
+        local findings = {
+            { id = "H1", severity = "high", text = "high issue" },
+            { id = "N2", severity = "nit", text = "nit issue" },
+            { n = 1, text = "legacy issue" },
+        }
+        Ledger.record(state, {
+            specialist = "r",
+            path = "a.lua",
+            fingerprint = "fp1",
+            context = "ctx-ranked",
+            verdict = "approve-with-suggestions",
+            findings = findings,
+            summary = "needs polish",
+            raw = "RAW RANKED",
+            ts = 42,
+        })
+
+        local ok, err = Ledger.persist(state, CWD)
+        lu.assertTrue(ok)
+        lu.assertNil(err)
+
+        local loaded = Ledger.load_state(CWD)
+        lu.assertEquals(#env.warnings, 0)
+        local hit = Ledger.lookup(loaded, "r", "a.lua", "fp1", "ctx-ranked")
+        lu.assertNotNil(hit)
+        lu.assertEquals(hit.verdict, "approve-with-suggestions")
+        lu.assertEquals(hit.findings, findings)
     end)
 end
 

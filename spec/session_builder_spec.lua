@@ -3,9 +3,9 @@
 -- SPDX-License-Identifier: MIT
 
 -- The review report tail is a machine contract: Report.parse_verdict /
--- parse_summary / parse_findings key on these exact markers, and an
--- unparsable tail satisfies no review gate. These cases pin the preamble's
--- instruction so the wording cannot drift away from the parser.
+-- parse_summary / parse_findings key on these exact markers, and a missing or
+-- unknown verdict counts as nothing and is a cache miss. These cases pin the
+-- preamble's instruction so the wording cannot drift away from the parser.
 
 local lu = require("luaunit")
 
@@ -23,19 +23,61 @@ function TestSessionBuilder:test_review_preamble_states_the_machine_readable_tai
     lu.assertTrue(p:find("bare token on its own last line", 1, true) ~= nil, "bare-token rule stated")
     lu.assertTrue(p:find("SUMMARY:", 1, true) ~= nil, "SUMMARY marker instructed")
     lu.assertTrue(p:find("FINDINGS:", 1, true) ~= nil, "FINDINGS marker instructed")
-    lu.assertTrue(p:find("satisfies no review gate", 1, true) ~= nil, "unparsable-tail consequence stated")
+    lu.assertTrue(
+        p:find("All three canonical verdicts count as parsed review coverage", 1, true) ~= nil,
+        "parsed-coverage rule stated"
+    )
+    lu.assertTrue(p:find("counts as nothing and is a cache miss", 1, true) ~= nil, "unparsable-tail consequence stated")
+    lu.assertTrue(
+        p:find("Only `approve` and `approve-with-suggestions` satisfy the completion gate", 1, true) ~= nil,
+        "completion-gate condition stated"
+    )
+    lu.assertTrue(
+        p:find("`request-changes` leaves blocking findings unresolved", 1, true) ~= nil,
+        "blocking-verdict consequence stated"
+    )
+end
+
+function TestSessionBuilder:test_review_preamble_states_ranked_groups_ids_anchors_and_mapping()
+    local p = review_preamble()
+    for _, phrase in ipairs({
+        "VERDICT: approve-with-suggestions",
+        "BLOCKING:",
+        "HIGH:",
+        "MEDIUM:",
+        "LOW:",
+        "NIT:",
+        "B1. <finding>",
+        "H1. <finding>",
+        "M1. <finding>",
+        "L1. <finding>",
+        "N1. <finding>",
+        "Number each group independently from 1",
+        "Severity anchors:",
+        "Verdict mapping:",
+    }) do
+        lu.assertTrue(p:find(phrase, 1, true) ~= nil, "preamble includes: " .. phrase)
+    end
+    -- the mapping ties each verdict to the finding ranks
+    lu.assertStrContains(p, "`request-changes` when there is at least one blocking finding")
+    lu.assertStrContains(p, "`approve-with-suggestions` when there are no blocking findings")
+    lu.assertStrContains(p, "`approve` when there are no findings")
 end
 
 function TestSessionBuilder:test_task_preamble_carries_no_verdict_instruction()
     local p = SB.preamble({ name = "x", type = "implementation" }, "task", { chain = {}, depth = 0 })
     lu.assertEquals(p:find("VERDICT", 1, true), nil)
     lu.assertEquals(p:find("FINDINGS:", 1, true), nil)
+    lu.assertEquals(p:upper():find("FINDINGS", 1, true), nil)
+    lu.assertEquals(p:find("BLOCKING:", 1, true), nil)
 end
 
 function TestSessionBuilder:test_consult_preamble_advisory_framing_no_review_contract()
     local p = SB.preamble({ name = "x", type = "implementation" }, "consult", { chain = {}, depth = 0 })
     lu.assertEquals(p:find("VERDICT", 1, true), nil)
     lu.assertEquals(p:find("FINDINGS:", 1, true), nil)
+    lu.assertEquals(p:upper():find("FINDINGS", 1, true), nil)
+    lu.assertEquals(p:find("BLOCKING:", 1, true), nil)
     lu.assertTrue(p:find("consultation", 1, true) ~= nil, "mentions consultation")
     lu.assertTrue(p:find("not reviewing a diff", 1, true) ~= nil, "advisory role stated")
     -- review invocations keep their contract

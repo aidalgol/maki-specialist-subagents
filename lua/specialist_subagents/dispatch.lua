@@ -706,10 +706,10 @@ local function resolve_review_files(state, target, spec, snap, force_review)
         local entry = nil
         if not force_review then
             entry = Ledger.lookup(state, spec.name, row.path, row.fingerprint, context)
-            if entry and not entry.verdict then
-                -- an unparsable review satisfies nothing, the cache included:
-                -- combined_verdict defaults to approve, so a verdict-less cached
-                -- entry would approve unchanged files without any review
+            if entry and not Report.is_known_verdict(entry.verdict) then
+                -- an unknown or missing verdict satisfies nothing, the cache
+                -- included: combined_verdict defaults to approve, so such a
+                -- cached entry would approve unchanged files without any review
                 entry = nil
             end
         end
@@ -722,21 +722,32 @@ local function resolve_review_files(state, target, spec, snap, force_review)
 end
 
 -- Merge per-file ledger entries into one changeset verdict: the worst
--- verdict wins (request-changes beats approve), findings and summaries
--- are prefixed with their file's path. Returns (verdict, findings,
+-- verdict wins (request-changes beats approve-with-suggestions beats
+-- approve), findings and summaries are prefixed with their file's path, and
+-- ranked findings keep their id and severity. Returns (verdict, findings,
 -- summary-or-nil); defaults to approve for an empty entry list.
 local function combined_verdict(entries)
     local verdict = "approve"
+    local verdict_rank = Report.verdict_precedence(verdict)
     local findings = {}
     local n = 0
     local summary = {}
     for _, e in ipairs(entries) do
-        if e.verdict == "request-changes" then
-            verdict = "request-changes"
+        local rank = Report.verdict_precedence(e.verdict)
+        if rank and rank > verdict_rank then
+            verdict = e.verdict
+            verdict_rank = rank
         end
         for _, f in ipairs(e.findings or {}) do
-            n = n + 1
-            findings[#findings + 1] = { n = n, text = "[" .. e.path .. "] " .. f.text }
+            if type(f) == "table" and type(f.text) == "string" then
+                local text = "[" .. e.path .. "] " .. f.text
+                if f.severity ~= nil then
+                    findings[#findings + 1] = { id = f.id, severity = f.severity, text = text }
+                else
+                    n = n + 1
+                    findings[#findings + 1] = { n = n, text = text }
+                end
+            end
         end
         if e.summary then
             summary[#summary + 1] = "[" .. e.path .. "] " .. e.summary
@@ -1922,8 +1933,8 @@ function M.reviews_lookup(ctx, input)
         local fresh = false
         for _, e in pairs(newest_per_specialist) do
             hits[#hits + 1] = e
-            -- an unparsable entry satisfies nothing, coverage included
-            if e.context == context and e.fingerprint == fp_by_path[path] and e.verdict ~= nil then
+            -- an unknown or missing verdict satisfies nothing, coverage included
+            if e.context == context and e.fingerprint == fp_by_path[path] and Report.is_known_verdict(e.verdict) then
                 fresh = true
             end
         end
@@ -1938,12 +1949,17 @@ function M.reviews_lookup(ctx, input)
                 -- Entries without ts are legitimate (Ledger.record stores caller
                 -- input verbatim); branch rather than feed a string to %d.
                 local age_str = e.ts and string.format("%ds ago", os.time() - e.ts) or "age unknown"
-                local stale = not (e.context == context and e.fingerprint == fp_by_path[path] and e.verdict ~= nil)
+                local stale = not (
+                    e.context == context
+                    and e.fingerprint == fp_by_path[path]
+                    and Report.is_known_verdict(e.verdict)
+                )
+                local verdict_label = Report.is_known_verdict(e.verdict) and e.verdict or "unparsed"
                 out[#out + 1] = string.format(
-                    " %-46s %-24s %-16s (%s%s)",
+                    " %-46s %-24s %-24s (%s%s)",
                     path,
                     e.specialist,
-                    e.verdict or "unparsed",
+                    verdict_label,
                     age_str,
                     stale and "; stale context" or ""
                 )

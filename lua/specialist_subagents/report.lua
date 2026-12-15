@@ -6,20 +6,81 @@
 --
 -- Pure Lua: no maki global, loadable and testable outside the host.
 -- Parsing is lenient on formatting (markdown bold, whitespace, case) and
--- strict on tokens: only `approve` and `request-changes` are stored as
--- gate-satisfying verdicts; anything else keeps the raw text and satisfies
--- nothing.
+-- strict on tokens: all three canonical verdicts (`approve`,
+-- `approve-with-suggestions`, `request-changes`) count as parsed review
+-- coverage; a missing or unknown verdict counts as nothing and is a cache
+-- miss. Only `approve` and `approve-with-suggestions` satisfy the completion
+-- gate (once coverage is complete); `request-changes` leaves blocking
+-- findings unresolved.
 
 local M = {}
 
 local KNOWN_VERDICTS = {
     approve = "approve",
     approved = "approve",
+    ["approve-with-suggestions"] = "approve-with-suggestions",
+    ["approve with suggestions"] = "approve-with-suggestions",
+    ["approved-with-suggestions"] = "approve-with-suggestions",
+    ["approved with suggestions"] = "approve-with-suggestions",
     ["request-changes"] = "request-changes",
     ["request changes"] = "request-changes",
     ["changes-requested"] = "request-changes",
     ["changes requested"] = "request-changes",
 }
+
+-- Canonical verdict precedence when combining per-file verdicts; higher
+-- wins. Only these three tokens count as parsed review coverage.
+local VERDICT_PRECEDENCE = {
+    approve = 0,
+    ["approve-with-suggestions"] = 1,
+    ["request-changes"] = 2,
+}
+
+-- Precedence rank of a canonical verdict, or nil for unknown or non-string
+-- values.
+function M.verdict_precedence(value)
+    if type(value) ~= "string" then
+        return nil
+    end
+    return VERDICT_PRECEDENCE[value]
+end
+
+-- True only for the three canonical string tokens.
+function M.is_known_verdict(value)
+    return M.verdict_precedence(value) ~= nil
+end
+
+-- Multi-word aliases, longest first, so trailing prose after an alias never
+-- collapses a longer verdict to a shorter prefix (for example,
+-- `approve with suggestions` must not fall back to `approve`).
+local VERDICT_PHRASES = {}
+for alias in pairs(KNOWN_VERDICTS) do
+    if alias:find(" ", 1, true) then
+        VERDICT_PHRASES[#VERDICT_PHRASES + 1] = alias
+    end
+end
+table.sort(VERDICT_PHRASES, function(a, b)
+    return #a > #b
+end)
+
+-- Canonical finding ranks in output order; each has a fixed header label and
+-- ID prefix. Only these five labels become severity metadata.
+local RANKS = {
+    { severity = "blocking", header = "BLOCKING", prefix = "B" },
+    { severity = "high", header = "HIGH", prefix = "H" },
+    { severity = "medium", header = "MEDIUM", prefix = "M" },
+    { severity = "low", header = "LOW", prefix = "L" },
+    { severity = "nit", header = "NIT", prefix = "N" },
+}
+
+local RANK_BY_HEADER = {}
+local RANK_BY_PREFIX = {}
+local PREFIX_BY_RANK = {}
+for _, rank in ipairs(RANKS) do
+    RANK_BY_HEADER[rank.severity] = rank
+    RANK_BY_PREFIX[rank.prefix] = rank
+    PREFIX_BY_RANK[rank.severity] = rank.prefix
+end
 
 local function strip_markdown(s)
     s = s:gsub("[%*_`#]+", "")
@@ -65,34 +126,88 @@ local function findings_heading(line)
     return nil
 end
 
--- One finding-shaped line: explicitly numbered ("1. x", "1) x", "- 2. x"),
--- a bullet ("- x", "* x", "+ x"), or bold-anchored ("**file:line** — text").
--- Returns the recorded number (explicit numbering only, else nil) and the
--- raw body, or nil, nil when the line is not finding-shaped.
+-- A rank header ("BLOCKING:", "**HIGH:**", and so on). Returns the
+-- canonical severity and any inline text after the colon on a known rank;
+-- returns nil, rest, true for any other `WORD:` line (header-shaped but an
+-- unknown label); returns nil, nil, false when the line is not header-shaped.
+-- Unknown labels never become severity metadata.
+local function rank_header(line)
+    local cleaned = strip_markdown(line)
+    local word, rest = cleaned:match("^([%a][%a%-]*)%s*:%s*(.-)$")
+    if not word then
+        return nil, nil, false
+    end
+    local rank = RANK_BY_HEADER[word:lower()]
+    if not rank then
+        return nil, rest, true
+    end
+    return rank.severity, rest, true
+end
+
+-- One finding-shaped line. Returns a table describing the item, or nil when
+-- the line is not finding-shaped:
+--   { kind = "ranked", id = "B1", severity = "blocking", text = body } for a
+--     prefixed ID ("B1. x", "H1 x", "M2) x"); only the five known prefixes
+--     become severity metadata.
+--   { kind = "numbered", n = 12, text = body } for legacy explicit numbering.
+--   { kind = "unnumbered", text = body } for a bullet or bold-anchored item.
 local function finding_parts(line)
-    local num, body = line:match("^%s*%-?%s*(%d+)[%.%)%s]+%s*(.+)$")
-    if num then
-        return tonumber(num), body
+    local mark, num, body = line:match("^%s*[-*+]?%s*([BHMNLbhmnl])(%d+)[%.%)%:]+%s*(.+)$")
+    if not mark then
+        mark, num, body = line:match("^%s*[-*+]?%s*([BHMNLbhmnl])(%d+)%s+(.+)$")
+    end
+    if mark then
+        local rank = RANK_BY_PREFIX[mark:upper()]
+        return { kind = "ranked", id = rank.prefix .. num, severity = rank.severity, text = body }
+    end
+    local number, numbered_body = line:match("^%s*%-?%s*(%d+)[%.%)%s]+%s*(.+)$")
+    if number then
+        return { kind = "numbered", n = tonumber(number), text = numbered_body }
     end
     -- bold-anchored: "**file:line** — text" (optionally bullet-marked); the
     -- anchor stays: like a numbered item, the whole line is the finding, only
     -- markdown markers are stripped downstream
     if line:match("^%s*[-*+]?%s*%*%*[^%*]+%*%*%s*%S") then
-        return nil, line
+        return { kind = "unnumbered", text = line }
     end
     local bullet = line:match("^%s*[-*+]%s+(.-)%s*$")
     if bullet then
-        return nil, bullet
+        return { kind = "unnumbered", text = bullet }
     end
-    return nil, nil
+    return nil
+end
+
+-- Map one normalized verdict token to its canonical form, or nil when it
+-- is unknown. Multi-word phrases are matched before the first-token
+-- fallback so `approve with suggestions` does not collapse to `approve`.
+local function match_verdict(token)
+    if KNOWN_VERDICTS[token] then
+        return KNOWN_VERDICTS[token]
+    end
+    for _, alias in ipairs(VERDICT_PHRASES) do
+        if token:sub(1, #alias) == alias then
+            local next_char = token:sub(#alias + 1, #alias + 1)
+            if next_char == "" or not next_char:match("[%w%-]") then
+                return KNOWN_VERDICTS[alias]
+            end
+            -- An alias with a rejected continuation is an unknown token; it
+            -- must not fall through to a shorter first-token prefix.
+            return nil
+        end
+    end
+    local first = token:match("^(%S+)")
+    if first and KNOWN_VERDICTS[first] then
+        return KNOWN_VERDICTS[first]
+    end
+    return nil
 end
 
 -- Extract the gate verdict from a review report. Scans every line for a
 -- `VERDICT:` marker (markdown and leading prose tolerated), normalizes the
--- value, and maps known tokens ("approve", "request-changes", and common
--- variants) to their canonical form. Returns the canonical verdict string,
--- or nil when the text holds no VERDICT line or only an unknown token:
--- an unparsable verdict satisfies no review gate.
+-- value, and maps known tokens ("approve", "approve-with-suggestions",
+-- "request-changes", and common variants) to their canonical form. Returns
+-- the canonical verdict string, or nil when the text holds no VERDICT line
+-- or only an unknown token: an unparsable verdict satisfies no review gate.
 function M.parse_verdict(text)
     if type(text) ~= "string" then
         return nil
@@ -106,16 +221,8 @@ function M.parse_verdict(text)
         end
         if value then
             local token = strip_markdown(value):gsub("%.$", ""):gsub("%s+", " "):lower()
-            if KNOWN_VERDICTS[token] then
-                verdict = KNOWN_VERDICTS[token]
-            else
-                -- an explicit but unknown token is unparsable, not absent
-                verdict = nil
-                local first = token:match("^(%S+)")
-                if first and KNOWN_VERDICTS[first] then
-                    verdict = KNOWN_VERDICTS[first]
-                end
-            end
+            -- an explicit but unknown token is unparsable, not absent
+            verdict = match_verdict(token)
         end
     end
     return verdict
@@ -172,11 +279,14 @@ function M.parse_summary(text)
     return nil
 end
 
--- Extract the findings from a report's FINDINGS section. Accepts
--- explicitly numbered items, bullets, and bold-anchored lines, inside a
--- block that opens at a `FINDINGS:` line or heading. Returns an ordered
--- list of { n, text } rows -- n is the item's explicit number when given,
--- else its sequential position; empty when there is no findings block.
+-- Extract the findings from a report's FINDINGS section. Accepts rank
+-- groups (`BLOCKING:`, `HIGH:`, `MEDIUM:`, `LOW:`, `NIT:`), prefixed rank IDs
+-- (`B1.`, `H1`, `M2)`, and so on) as well as legacy explicitly numbered,
+-- bullet, and bold-anchored items, inside a block that opens at a `FINDINGS:`
+-- line or heading. Returns an ordered list: ranked items are
+-- { id, severity, text }, legacy items are { n, text } with n the explicit
+-- number when given, else the sequential position. Empty when there is no
+-- findings block.
 function M.parse_findings(text)
     local findings = {}
     if type(text) ~= "string" then
@@ -188,41 +298,95 @@ function M.parse_findings(text)
     end
     local in_block = false
     local at_blank = false
+    local current_rank = nil
+    local rank_counts = {}
     local n = 0
+
+    local function next_rank_id(severity)
+        local count = (rank_counts[severity] or 0) + 1
+        rank_counts[severity] = count
+        return PREFIX_BY_RANK[severity] .. count
+    end
+
+    local function add_item(item, inherited_severity)
+        n = n + 1
+        local text = strip_markdown(item.text)
+        if item.kind == "ranked" then
+            local severity = item.severity
+            local id_num = tonumber(item.id:sub(2)) or 0
+            if id_num > (rank_counts[severity] or 0) then
+                rank_counts[severity] = id_num
+            end
+            findings[#findings + 1] = { id = item.id, severity = severity, text = text }
+        elseif inherited_severity then
+            findings[#findings + 1] = {
+                id = next_rank_id(inherited_severity),
+                severity = inherited_severity,
+                text = text,
+            }
+        else
+            findings[#findings + 1] = { n = item.n or n, text = text }
+        end
+    end
+
     for _, line in ipairs(lines) do
         local rest = findings_header(line) or findings_heading(line)
         if rest then
             in_block = true
             at_blank = false
+            current_rank = nil
+            rank_counts = {}
+            n = 0
             -- a finding may share the opener line: "FINDINGS: 1. something"
-            local num, body = finding_parts(strip_markdown(rest))
-            if body then
-                n = n + 1
-                findings[#findings + 1] = { n = num or n, text = strip_markdown(body) }
+            local item = finding_parts(strip_markdown(rest))
+            if item then
+                add_item(item, nil)
             end
         elseif in_block then
             if is_blank(line) then
-                -- soft separator: the block may resume if the next non-blank line is
-                -- still finding-shaped, otherwise it closes
+                -- soft separator: the block resumes for a following finding-shaped
+                -- line or a rank header, otherwise it closes
                 at_blank = true
             else
-                local num, body = finding_parts(line)
-                if body then
+                local item = finding_parts(line)
+                if item then
                     -- a finding that quotes a section word ("1. must end with
                     -- VERDICT:") matches the item shapes first and must not close the
                     -- block
-                    n = n + 1
-                    findings[#findings + 1] = { n = num or n, text = strip_markdown(body) }
+                    add_item(item, current_rank)
                     at_blank = false
-                elseif section_marker(line) then
-                    in_block = false
-                elseif at_blank then
-                    -- a non-blank line after a blank that is neither finding-shaped
-                    -- nor a marker closes the block
-                    in_block = false
+                else
+                    local severity, header_rest, header_shaped = rank_header(line)
+                    if severity then
+                        -- group headers are part of the findings block and do not
+                        -- close it, even after a blank line
+                        current_rank = severity
+                        at_blank = false
+                        if header_rest and header_rest ~= "" then
+                            local inline = finding_parts(header_rest)
+                            if inline then
+                                add_item(inline, severity)
+                            else
+                                add_item({ kind = "unnumbered", text = header_rest }, severity)
+                            end
+                        end
+                    elseif section_marker(line) then
+                        in_block = false
+                        current_rank = nil
+                    elseif at_blank then
+                        -- a non-blank line after a blank closes the block only when it
+                        -- is neither finding-shaped, nor a rank header, nor a section
+                        -- marker
+                        in_block = false
+                        current_rank = nil
+                    elseif header_shaped then
+                        -- header-shaped but not a known rank: end the previous
+                        -- group's rank inheritance while the block stays open
+                        current_rank = nil
+                    end
+                    -- without a preceding blank the block stays open: a prose line
+                    -- directly after a finding does not close it
                 end
-                -- without a preceding blank the block stays open: a prose line
-                -- directly after a finding does not close it
             end
         end
     end
@@ -342,6 +506,15 @@ function M.render_scope_files(paths)
     return shown, suffix
 end
 
+-- True when a finding row carries a canonical severity and text and is
+-- therefore rendered as part of a canonical ranked group.
+local function is_canonical_ranked(f)
+    return type(f) == "table"
+        and type(f.severity) == "string"
+        and PREFIX_BY_RANK[f.severity] ~= nil
+        and type(f.text) == "string"
+end
+
 -- One target's caller-facing section.
 function M.format_target(r)
     local out = { target_header(r) }
@@ -364,8 +537,41 @@ function M.format_target(r)
     end
     if r.findings and #r.findings > 0 then
         out[#out + 1] = "Findings:"
+        local has_ranked = false
         for _, f in ipairs(r.findings) do
-            out[#out + 1] = string.format(" %d. %s", f.n, f.text)
+            if is_canonical_ranked(f) then
+                has_ranked = true
+                break
+            end
+        end
+        if has_ranked then
+            -- Group in canonical order and number each group from 1: rank
+            -- labels and output IDs come from the canonical table, never from
+            -- model-written header or ID text.
+            for _, rank in ipairs(RANKS) do
+                local group = {}
+                for _, f in ipairs(r.findings) do
+                    if is_canonical_ranked(f) and f.severity == rank.severity then
+                        group[#group + 1] = f.text
+                    end
+                end
+                if #group > 0 then
+                    out[#out + 1] = rank.header .. ":"
+                    for i, text in ipairs(group) do
+                        out[#out + 1] = string.format("%s%d. %s", rank.prefix, i, text)
+                    end
+                end
+            end
+        end
+        -- Remaining rows (legacy or non-canonical severity) render in the legacy
+        -- numbered form: no unknown severity label or model-written ID is printed.
+        local legacy_n = 0
+        for _, f in ipairs(r.findings) do
+            if type(f) == "table" and type(f.text) == "string" and not is_canonical_ranked(f) then
+                legacy_n = legacy_n + 1
+                local n = tonumber(f.n) or legacy_n
+                out[#out + 1] = string.format(" %d. %s", n, f.text)
+            end
         end
     elseif
         r.kind == "review"

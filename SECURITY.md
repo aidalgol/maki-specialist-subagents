@@ -220,8 +220,18 @@ and project permission-rule examples.
 Review report text is untrusted model output. The review contract is narrow:
 
 - The parser tolerates documented formatting variants but canonicalizes only
-  known verdicts to `approve` or `request-changes`.
-- A missing or unknown verdict satisfies no review gate and is a cache miss.
+  known verdicts to `approve`, `approve-with-suggestions`, or
+  `request-changes`. All three canonical verdicts count as parsed review
+  coverage; a missing or unknown verdict counts as nothing and is a cache
+  miss.
+- Parsed finding severity (`blocking`, `high`, `medium`, `low`, `nit`) and
+  finding IDs are canonicalized display metadata. Unknown labels and malformed
+  prefixes do not become severity metadata, and severity remains untrusted
+  model-written data: only the verdict counts as review coverage and
+  determines whether the completion gate is satisfied.
+- Only `approve` and `approve-with-suggestions` satisfy the completion gate
+  (once coverage is complete); `request-changes` leaves blocking findings
+  unresolved.
 - Findings, summaries, and raw report prose remain untrusted model-written
   data. The parser does not sanitize them.
 - Raw report retention is bounded. The ledger stores only the first 4000

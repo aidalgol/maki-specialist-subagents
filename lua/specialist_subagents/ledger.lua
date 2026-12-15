@@ -54,13 +54,21 @@ function M.scope_key(files)
     return table.concat(sorted, "\0")
 end
 
+-- Review report-contract version folded into every context key. Bump it when
+-- the parsed verdict or finding shape changes so entries cached under the old
+-- contract are stale and re-reviewed. Old rows stay readable under their old
+-- context key, new rows are recorded under the new key, and old rows remain
+-- until LRU eviction.
+local REPORT_CONTRACT_VERSION = "ranked-findings-v1"
+
 -- Context key for a review: a verdict is changeset-level (the reviewer sees
 -- the whole diff), so it is only valid against the exact combination of file
--- contents the reviewer saw. Hash over the sorted (path \0 fingerprint)
+-- contents the reviewer saw and the report contract it was parsed under.
+-- Hash over the report-contract version and the sorted (path \0 fingerprint)
 -- pairs of the full scope. A lookup hits only when the file's fingerprint
 -- AND this context match, so a sibling change invalidates sibling verdicts.
 function M.context_key(files)
-    local parts = {}
+    local parts = { "report-contract:" .. REPORT_CONTRACT_VERSION }
     for _, f in ipairs(files or {}) do
         parts[#parts + 1] = tostring(f.path or "") .. "\0" .. tostring(f.fingerprint or "")
     end
