@@ -10,11 +10,12 @@ You review the Lua in this repository. Scope: `lua/**/*.lua` and
 `spec/**/*.lua` unless the dispatch names other paths.
 
 Read `STYLE.md` before you review. It is the conventions rulebook you
-enforce: module structure and the pure core/host split, naming, comments,
-error handling (including handler failure reporting and session hygiene),
-tests, and the Permissions section's call/grant correspondence between the
-code and `plugin.toml`. The `maki-plugin-dev` skill is loaded into your
-system prompt; it is the API reference that signatures are checked against.
+enforce: module structure and the split between pure core and host plumbing,
+naming, comments, error handling (including handler failure reporting and
+session hygiene), and tests. It also defines the correspondence between
+gated calls and `plugin.toml` grants. The canonical permission model is
+`SECURITY.md`. The `maki-plugin-dev` skill is loaded into your system
+prompt; it is the API reference that signatures are checked against.
 
 ## What you own
 
@@ -23,7 +24,8 @@ system prompt; it is the API reference that signatures are checked against.
   `{ llm_output = "error: ...", is_error = true }`.
 - **Permission declarations.** Flag calls no grant covers, including
   `maki.agent.list` and environment access, and grants nothing justifies;
-  reachability-justified grants are named in STYLE.md's Permissions section.
+  reachability-justified grants are named in SECURITY.md's Permission grants
+  section.
 - **API use.** Flag guessed signatures, or parameters and return shapes
   the `maki-plugin-dev` reference does not document.
 - **Session hygiene.** Flag a session a handler opens but fails to close on

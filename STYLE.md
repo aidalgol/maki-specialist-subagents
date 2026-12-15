@@ -43,8 +43,8 @@ Prose claims are backed by the repository: no marketing adjectives, and no
 capability the code does not have. Non-goals and limitations are
 documented, not left implicit.
 
-"Maki" is a proper noun, and should be capitialised as such. It is only all
-lowercase when referring to the global Lua table `maki` in code.
+"Maki" is a proper noun and takes a capital M. Use lowercase only for the
+global Lua table `maki` in code.
 
 ## Lua coding style
 
@@ -302,68 +302,11 @@ The suite itself:
 Session-bound behaviour is not unit-tested; verify it manually against the
 checklist in [`TESTING.md`](./TESTING.md#manual-test-list).
 
-## Permissions
+## Security and permissions
 
-Every gated `maki` call the plugin makes must be covered by a grant in
-`plugin.toml`, and every grant must be justified. Adding a gated call
-without its grant fails against the host; adding a grant nothing justifies
-widens the plugin's privileged surface. When the last call a grant covered
-goes away, remove the grant.
-
-The plugin's grants are exactly `agent`, `fs_read`, `fs_write`, `run`,
-`net`, `session_read`, `session_write`, `env`, and `session_settings`;
-`input` stays denied. Widening the list is a policy change: amend this
-section and the rationale comments in `plugin.toml` first.
-
-A few grants are justified by reachability rather than by calls the plugin
-makes itself: the `permission.prompt` slot layer in `permissions.lua` sees
-every relayed call, so it costs `session_read` and `session_write` plus the
-wrapped tool's own capability. `net`, `env`, and `session_settings` exist
-so Maki can price specialist sessions handed the native web and MCP tools.
-The `plugin.toml` comments document the reachability-justified grants, and
-`README.md` documents the user-facing policy.
-
-## Security model
-
-Trust boundaries:
-
-- **Trusted:** the user, the Maki host, this plugin's code, and everything
-  under the config dirs (`~/.config/maki/`, `<project>/.maki/`);
-  specialist definition modules are config code.
-- **Accepted risk:** a hostile project repository. Maki already auto-loads
-  a repo's AGENTS.md, skills, and plugins, so the repo under review is
-  not a boundary, and injection through reviewed content gets
-  prompt-level guidance only.
-- **Untrusted, enforced by this plugin:** model-controlled tool input at
-  the plugin's own privileged boundaries (argv, paths, globs), and
-  sub-session report text (strictly parsed).
-
-Invariants that hold the privileged surface:
-
-- `fs_write` is confined to `state_dir()/specialists/**` through a single
-  choke point in `ledger.lua` (subtree validation plus
-  `maki.fs.atomic_write`).
-- Model-supplied paths and globs (scope, claims, explicit review paths)
-  are normalized, rooted against the project root, and `..`-rejected
-  before any git, fs, or glob use; explicit review sets are also contained
-  inside the project root and capped (`review_files_cap`) before use. The
-  cap's default is deliberately high (2000) so whole-tree scopes in large
-  projects resolve, making it a last-resort bound on a runaway glob union
-  and on the coverage table, which renders one row per resolved file; the
-  brief's file list is bounded separately (RENDER_SCOPE_LIMIT in
-  report.lua), the diff by the diff caps, and ledger growth by
-  `ledger_cap`.
-- Registry discovery loads only from the two config-dir `lua/specialists/`
-  trees; tool input is never evaluated.
-- The review gate trusts only parsed, known verdict tokens (`approve`,
-  `request-changes`); unparsable report text is stored verbatim and
-  satisfies nothing.
-- Specialist sessions are opened spec-driven: `mcp` only when the
-  specialist's spec sets it, with the spec's model and thinking clamps
-  passed through.
-- Every budget (dispatch count, concurrency, review depth,
-  fix-to-re-review rounds) is enforced in a dispatch handler, never only
-  in prompt text.
-- The plugin never widens anyone's authority (no permission rules, no set
-  prompts, one wrapped permission slot): `README.md`'s "Permissions
-  guidance" section is that policy.
+The canonical security and permission model is
+[`SECURITY.md`](./SECURITY.md): trust domains and boundaries, permission
+grants, privileged operations and their enforcement, the permission relay,
+review-report and ledger integrity, resource controls, and the complete
+configuration reference. User-facing permission setup stays in
+[`README.md`](./README.md#permissions-guidance).

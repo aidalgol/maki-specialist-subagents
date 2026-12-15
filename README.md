@@ -354,6 +354,12 @@ specialist work. Keep these points in mind:
 
 ## Permissions guidance
 
+The canonical security and permission model is
+[`SECURITY.md`](./SECURITY.md): trust domains and boundaries, permission
+grants, privileged operations and enforcement, the permission relay,
+review-report and ledger integrity, resource controls, and accepted risks.
+This section remains the user-facing configuration guide.
+
 `plugin.toml` grants exactly `agent`, `fs_read`, `fs_write`, `run`, `net`,
 `session_read`, `session_write`, `env`, and `session_settings`; it denies
 `input`. `net` exists only so specialists can be handed the native
@@ -427,10 +433,13 @@ require("specialist_subagents").setup({
   per_turn_budget = 16,    -- delegations per tool call (every target counts)
   review_max_depth = 2,    -- nested review depth cap
   iteration_cap = 3,       -- fix<->re-review rounds per (implementer, reviewer, scope)
+  iteration_ttl = 3600,    -- reset a review loop's iteration count after this many
+                           -- seconds of inactivity
   strict_claims = false,   -- reject overlapping path claims instead of warning
                            -- (cross-dispatch and cross-specialist; overlap within
                            -- the same dispatch to the same specialist is exempt)
   review_files_cap = 2000, -- max files one files-basis review may resolve
+  consult_summary_cap = 4000, -- max characters of a consult answer in the aggregate report
   ledger_cap = 500,        -- persisted review ledger entries per project
   permission_relay = true, -- show specialist permission prompts in the parent UI
   allow_background = true, -- allow background delegate calls (receipt now, report as a message)
@@ -441,9 +450,13 @@ require("specialist_subagents").setup({
 })
 ```
 
-The ledger persists under `~/.local/state/maki/specialists/<hash(project
-cwd)>/ledger.json`. Entries are keyed by the reviewed file's fingerprint and
-the review-time scope context (a hash over every file in the reviewed set).
+[`SECURITY.md`](./SECURITY.md#configuration-parameters) is the complete
+reference for every option, its default, and its enforcement behaviour.
+
+The ledger persists under
+`~/.local/state/maki/specialists/<hash(project cwd)>/ledger.json`. Entries are
+keyed by the reviewed file's fingerprint and the review-time scope context (a
+hash over every file in the reviewed set).
 A verdict is reused only when a later dispatch presents the same context: the
 same files, unchanged. A change to any file in the scope therefore invalidates
 the verdicts of the other files in the reviewed set too, because the reviewer

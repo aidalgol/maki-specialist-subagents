@@ -24,7 +24,7 @@ ledger.
 - `lua-code-reviewer` — Lua: handler error propagation, permission
   declarations, maki API use, code duplication (`lua/**/*.lua`, `spec/**/*.lua`).
 - `security-engineer` — the plugin's privileged surface: trust boundaries,
-  privilege grants, argv/path/state injection, budgets.
+  permission grants, argv/path/state injection, budgets.
 - `technical-writer` — prose against the red-hat technical writing style
   (`**/*.md`, `**/*.lua`, `**/*.bats`, `**/*.bash`, `justfile`, `**/*.toml`).
 - `test-engineer` — authors the LuaUnit specs in `spec/`; delegate test-writing
@@ -47,8 +47,10 @@ requirements:
 
 ## Conventions
 
-- Follow STYLE.md, the project style guide; `just format` and `just lint`
-  enforce the parts that the toolchain can check.
+- Follow [`STYLE.md`](./STYLE.md) for code and prose conventions and
+  [`SECURITY.md`](./SECURITY.md) for the permission and security model;
+  `just format` and `just lint` enforce the parts that the toolchain can
+  check.
 - Use the `git-commit-messages` and `humanizer` skills when writing commit
   messages.
 - Run `reuse annotate` on every new file to add an SPDX header.
