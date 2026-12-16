@@ -3,12 +3,11 @@
 -- SPDX-License-Identifier: MIT
 
 -- specialist-subagents: specialist subagents with harness-enforced
--- delegation workflows (nested delegation, review ledger, budgets).
+-- delegation workflows (nested delegation, budgets).
 --
 -- Registers:
 --   delegate           (tool, main audience only) the delegation pipeline
---   specialist_reviews (tool, all audiences) read-only ledger coverage query
---   /specialists       (command) catalog + live invocations + coverage view
+--   /specialists       (command) catalog + live invocations
 --   tool_usage hint    (prompt hint) catalog + delegation guidance
 --   permission.prompt  (slot layer) relays specialist sub permission prompts
 --                      to the user (see lua/specialist_subagents/permissions.lua)
@@ -98,7 +97,7 @@ local DELEGATE_SCHEMA = {
         kind = {
             type = "string",
             enum = { "review", "task", "consult" },
-            description = 'Dispatch envelope. Defaults to the specialist\'s type. kind = "review" invokes an implementation specialist in review mode. kind = "consult" asks a specialist for advice/judgement: no review contract, no ledger, the answer comes back as the report (main-only).',
+            description = 'Dispatch envelope. Defaults to the specialist\'s type. kind = "review" invokes an implementation specialist in review mode. kind = "consult" asks a specialist for advice/judgement: no review contract, nothing recorded, the answer comes back as the report (main-only).',
         },
         scope = {
             type = "object",
@@ -112,10 +111,6 @@ local DELEGATE_SCHEMA = {
             type = "array",
             items = { type = "string" },
             description = "Task dispatches only: path globs this work will touch. Overlap with active sibling claims warns (or refuses under strict_claims); overlap within the same dispatch to the same specialist is exempt (you routed it deliberately).",
-        },
-        force_review = {
-            type = "boolean",
-            description = "Re-run a review even when every file in scope already has a fresh ledger entry.",
         },
         background = {
             type = "boolean",
@@ -151,7 +146,6 @@ local DELEGATE_SCHEMA = {
                         },
                     },
                     claims = { type = "array", items = { type = "string" } },
-                    force_review = { type = "boolean" },
                 },
                 required = { "specialist", "brief" },
             },
@@ -163,7 +157,7 @@ maki.api.register_tool({
     name = "delegate",
     description = [[Dispatch work to specialist subagents (defined in .maki/lua/specialists/ and ~/.config/maki/lua/specialists/). Scalar form: one specialist; list form: `targets` fans out in parallel and returns one aggregated report.
 
-Use it to delegate reviews of a change set (reviews are content-addressed: unchanged content returns the recorded verdict instantly, and an identical in-flight review is joined instead of duplicated), to delegate implementation tasks to implementation-type specialists, and — with kind = "consult" — to ask a specialist a question (main-only; no review contract, nothing recorded). Every dispatch runs a harness pipeline: cycle/depth policy, budgets, path claims, and a review ledger shared across the session.
+Use it to delegate reviews of a change set (every review dispatch runs a fresh session), to delegate implementation tasks to implementation-type specialists, and — with kind = "consult" — to ask a specialist a question (main-only; no review contract, nothing recorded). Every dispatch runs a harness pipeline: cycle/depth policy, budgets, path claims, and a per-fan-out coverage audit.
 
 Task dispatches are main-only: cross-discipline routing (which specialist changes which files) is yours; nested dispatches are reviews of the invoker's own work.
 
@@ -203,43 +197,9 @@ Prefer one `targets` call over several sequential ones when several independent 
     end,
 })
 
-maki.api.register_tool({
-    name = "specialist_reviews",
-    description = [[Report which files already have specialist review coverage in the ledger (specialist, verdict, age). Read-only; cheap. Use it before dispatching reviews: files with fresh coverage do not need a new review, and a `delegate` call over them returns cached verdicts instantly.]],
-    schema = {
-        type = "object",
-        properties = {
-            files = {
-                type = "array",
-                items = { type = "string" },
-                description = 'Glob filters over the changed files (default: all changed files). With basis = "files": explicit paths/globs resolved against the working tree.',
-            },
-            basis = {
-                type = "string",
-                enum = { "changed", "plan", "files" },
-                description = 'Defaults to "changed". "files": explicit paths/globs resolved against the working tree; on-disk state, git status ignored.',
-            },
-        },
-    },
-    audiences = { "main", "general_sub" },
-    kind = "search",
-    header = function(input)
-        local ok_buf, buf = pcall(maki.ui.buf)
-        if not ok_buf or not buf then
-            return nil
-        end
-        buf:line({ { "specialist_reviews", "tool" } })
-        return buf
-    end,
-    handler = function(input)
-        local out, is_err = Dispatch.reviews_lookup(nil, input or {})
-        return { llm_output = out, is_error = is_err }
-    end,
-})
-
 maki.api.register_command({
     name = "/specialists",
-    description = "Specialist catalog, live invocations, review coverage",
+    description = "Specialist catalog and live invocations",
     handler = function()
         UI.show()
     end,
@@ -274,15 +234,14 @@ maki.api.register_prompt_hint({
         lines[#lines + 1] = table.concat({
             "Guidance:",
             "- Delegate reviews before declaring work complete; run independent specialists in one `targets` call.",
-            "- Cached reviews are authoritative: an unchanged file returns its recorded verdict instantly. Use force_review only after the content changed.",
-            "- Resolve a report's UNCOVERED lines (changed files no dispatched scope covered) before declaring a review pass; `specialist_reviews` shows prior coverage cheaply.",
-            "- Review verdicts: all three canonical verdicts count as parsed review coverage; a missing or unknown verdict counts as nothing and is a cache miss. Completion requires complete coverage and a verdict that satisfies the verdict condition: only `approve` and `approve-with-suggestions` satisfy the completion gate (once coverage is complete). `request-changes` leaves blocking findings unresolved; fix the blocking findings and rerun the review. Report remaining findings to the user instead of fixing them or rerunning the review.",
+            "- Resolve a report's UNCOVERED lines (changed files no dispatched scope covered) before declaring a review pass.",
+            "- Review verdicts: all three canonical verdicts count as parsed review coverage; a missing or unknown verdict counts as nothing. Completion requires complete coverage and a verdict that satisfies the verdict condition: only `approve` and `approve-with-suggestions` satisfy the completion gate (once coverage is complete). `request-changes` leaves blocking findings unresolved; fix the blocking findings and rerun the review. Report remaining findings to the user instead of fixing them or rerunning the review.",
             "- Fix<->re-review rounds are capped per specialist and scope; change the content or accept the findings instead of re-dispatching.",
             "- Task dispatches to implementation specialists record path claims; overlapping claims warn (or refuse under strict_claims). Overlap within the same dispatch to the same specialist is exempt — the caller routed it deliberately.",
             "- Cross-discipline routing is yours: fan out to several specialists in one `targets` call instead of having one specialist dispatch another. Nested delegation is review-only (an implementer may have its own changes reviewed); a specialist that finds work outside its brief reports it back for you to route.",
-            '- Long fan-outs can run in the background: background = true returns a receipt immediately and the aggregate report arrives as a message — do not re-dispatch (the ledger dedups and joins anyway). action = "status"/"message"/"stop" operates on in-flight dispatches.',
+            '- Long fan-outs can run in the background: background = true returns a receipt immediately and the aggregate report arrives as a message — do not re-dispatch. action = "status"/"message"/"stop" operates on in-flight dispatches.',
             '- To review explicit working-tree content (e.g. a clean tree), use scope.basis = "files" with explicit paths/globs instead of filtering changed files.',
-            '- When you need judgement rather than a diff review, consult instead of forcing a review: kind = "consult" asks a specialist a question (main-only; no review contract, nothing recorded).',
+            '- When you need judgement rather than a diff review, consult instead of dispatching a review: kind = "consult" asks a specialist a question (main-only; no review contract, nothing recorded).',
         }, "\n")
         if warnings and #warnings > 0 then
             lines[#lines + 1] = "Definition warnings: " .. table.concat(warnings, "; ")

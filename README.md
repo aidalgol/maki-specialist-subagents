@@ -7,18 +7,17 @@ SPDX-License-Identifier: MIT
 # Maki `specialist-subagents`
 
 Maki plugin for defining custom specialist subagents with delegation workflows
-built into the harness: a two-type specialist system, nested delegation, a
-review ledger that deduplicates reviews by file content and review scope, and
-budgets that bound the cost of deep delegation trees. It is inspired by the
-generic agent definitions in other coding agents such as OpenCode.
+built into the harness: a two-type specialist system, nested delegation, and
+budgets that bound the cost of deep delegation trees. Every review dispatch
+runs a fresh specialist session. It is inspired by the generic agent
+definitions in other coding agents such as OpenCode.
 
 ## What the plugin provides
 
 | Tool / command             | Audience    | Purpose                                                                                                                                                                                                                                |
 | -------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `delegate`                 | main only   | Dispatch specialists: one scalar dispatch, or a `targets` list that fans out in parallel and returns one aggregated report. `background = true` runs the dispatch in the background; `action` queries or reaches in-flight dispatches. |
-| `specialist_reviews`       | main + subs | Read-only ledger query: which changed files have review coverage that is fresh against the current file content and review scope.                                                                                                      |
-| `/specialists`             | user        | Catalog, live invocations, recent coverage.                                                                                                                                                                                            |
+| `/specialists`             | user        | Catalog and live invocations.                                                                                                                                                                                                          |
 | bundled skill              | main        | `specialist-subagents` skill that documents how to author specialist definitions; see [Bundled skill](#bundled-skill).                                                                                                                 |
 | prompt hint (`tool_usage`) | main        | Fresh catalog plus delegation guidance, rebuilt every run.                                                                                                                                                                             |
 
@@ -44,7 +43,6 @@ flowchart TD
     dl["delegate dispatch"]
     impl["Implementation specialist sub session"]
     rev["Review specialist sub sessions (parallel)"]
-    led[("Review ledger")]
     rep["Aggregated report: verdicts, costs, coverage table"]
     rcpt["Receipt with the dispatch id"]
     relay["Permission relay window"]
@@ -57,13 +55,7 @@ flowchart TD
     dl -- "background = true" --> rcpt
     rcpt -. "aggregated report arrives later as a message" .-> main
 
-    dl -- "look up changed files" --> led
-    led -- "fresh: run the review<br/>cached: return recorded verdict<br/>identical in-flight: join the session" --> dl
-
-    main -. "specialist_reviews: check prior coverage" .-> led
-
     impl -- "nested review: fix and re-review" --> rev
-    rev -- "record verdicts" --> led
 
     rev -- "review verdicts" --> rep
     impl -- "task results" --> rep
@@ -230,8 +222,8 @@ message (via `maki.session.notify` with `wake = true`). The report is the same
 aggregate and review coverage audit a synchronous call returns, so the
 model's next turn reads it without the user doing anything.
 
-Do not re-dispatch while a background dispatch runs: the review ledger
-deduplicates unchanged content and joins identical in-flight reviews anyway.
+Do not re-dispatch while a background dispatch runs: every review dispatch
+runs a fresh specialist session, so a repeated dispatch spends another one.
 
 Background dispatches are main-only: a nested delegate's call must stay
 synchronous so its result reaches the specialist's own report. They are disabled
@@ -246,7 +238,7 @@ dispatching new work:
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `status`  | List the in-flight dispatches from this session: ids, elapsed time, and per-specialist state. Read-only, allowed from any invoker.                                                                                                                                                                                                                                                                                                                                            |
 | `message` | Queue `text` to each matched specialist's live session via `Session:send`; it lands at the sub's next turn boundary as an interrupt from its parent. If that send fails while the specialist's task is still live, the text is retried through `maki.session.notify`'s `task` path instead, and the result row says which path delivered. Either way, a compaction is queued (reason `requested`) on the specialist session so its continued run has context room. Main-only. |
-| `stop`    | Close each matched live session, so its blocked prompt returns as cancelled and the normal failure path releases claims and in-flight ledger keys. Main-only.                                                                                                                                                                                                                                                                                                                 |
+| `stop`    | Close each matched live session, so its blocked prompt returns as cancelled and the normal failure path releases claims. Main-only.                                                                                                                                                                                                                                                                                                                                                                               |
 
 The `dispatch` option targets one dispatch by id (from a receipt). Without
 it, the action applies to every in-flight dispatch opened from this session;
@@ -277,16 +269,15 @@ the harness rather than trusted as a convention, put the following recipe in
 your project's `AGENTS.md` (or instructions):
 
 > Before finishing, dispatch the relevant area specialists in one `delegate`
-> `targets` call (your judgment; see `specialist_reviews` for prior
-> coverage). Completion requires the report's coverage table to show every
-> changed file passing, with no `UNCOVERED` entries, and the verdict to
-> satisfy the verdict condition. All three canonical verdicts count as parsed
-> review coverage; a missing or unknown verdict counts as nothing and is a
-> cache miss. Only `approve` and `approve-with-suggestions` satisfy the
+> `targets` call (your judgment). Completion requires the report's coverage
+> table to show every changed file passing, with no `UNCOVERED` entries, and
+> the verdict to satisfy the verdict condition. All three canonical verdicts
+> count as parsed review coverage; a missing or unknown verdict counts as
+> nothing. Only `approve` and `approve-with-suggestions` satisfy the
 > completion gate (once coverage is complete); `request-changes` leaves
 > blocking findings unresolved. Report remaining findings to the user instead
-> of fixing them or rerunning the review. Previously reviewed content returns
-> instantly from the ledger.
+> of fixing them or rerunning the review. Every review dispatch runs a fresh
+> session.
 
 Review reports group findings as `BLOCKING`, `HIGH`, `MEDIUM`, `LOW`, and
 `NIT`, numbered per group (`B1.`, `H1.`, `M1.`, `L1.`, `N1.`). Assign
@@ -296,10 +287,10 @@ least one other finding, and `approve` when the report has no findings.
 Lower-ranked findings do not make the verdict `request-changes`; report them
 to the user instead of fixing them or rerunning the review.
 
-The gate relies on both the dedup and the audit: the model chooses whom to
-invoke, and the harness computes what was missed. A final re-review of
-unchanged content is a cache hit, so the gate costs nothing the earlier
-reviews did not already spend.
+The gate relies on the audit: the model chooses whom to invoke, and the
+harness computes what was missed. Every review dispatch runs a fresh
+specialist session, so a final re-review spends a new session rather than
+reusing an earlier verdict.
 
 ## Installing the plugin
 
@@ -371,7 +362,7 @@ specialist work. Keep these points in mind:
 The canonical security and permission model is
 [`SECURITY.md`](./SECURITY.md): trust domains and boundaries, permission
 grants, privileged operations and enforcement, the permission relay,
-review-report and ledger integrity, resource controls, and accepted risks.
+review-report integrity, resource controls, and accepted risks.
 This section remains the user-facing configuration guide.
 
 `plugin.toml` grants exactly `agent`, `fs_read`, `fs_write`, `run`, `net`,
@@ -434,9 +425,8 @@ Pre-allow rules cover the rest:
   pre-allow a rule such as `webfetch *`.
 
 The plugin's own process execution is a fixed git channel only
-(`status`, `diff`, `rev-parse`, `hash-object` via argv arrays); everything a
-specialist runs goes through maki's native `bash` tool and its permission
-machinery.
+(`status`, `diff`, `rev-parse` via argv arrays); everything a specialist runs
+goes through maki's native `bash` tool and its permission machinery.
 
 ## Configuration
 
@@ -454,7 +444,6 @@ require("specialist_subagents").setup({
                            -- the same dispatch to the same specialist is exempt)
   review_files_cap = 2000, -- max files one files-basis review may resolve
   consult_summary_cap = 4000, -- max characters of a consult answer in the aggregate report
-  ledger_cap = 500,        -- persisted review ledger entries per project
   permission_relay = true, -- show specialist permission prompts in the parent UI
   allow_background = true, -- allow background delegate calls (receipt now, report as a message)
   defer_compact = true,    -- defer an automatic compaction once while this session's
@@ -467,14 +456,5 @@ require("specialist_subagents").setup({
 [`SECURITY.md`](./SECURITY.md#configuration-parameters) is the complete
 reference for every option, its default, and its enforcement behaviour.
 
-The ledger persists under
-`~/.local/state/maki/specialists/<hash(project cwd)>/ledger.json`. Entries are
-keyed by the reviewed file's fingerprint and the review-time scope context (a
-hash over every file in the reviewed set).
-A verdict is reused only when a later dispatch presents the same context: the
-same files, unchanged. A change to any file in the scope therefore invalidates
-the verdicts of the other files in the reviewed set too, because the reviewer
-renders one changeset-level verdict against the whole diff. Entries persisted
-by older plugin versions carry no context and never hit. The first review
-after the upgrade therefore re-reviews and re-records. `force_review = true`
-still bypasses the cache explicitly.
+There is no review cache: every review dispatch runs a fresh specialist
+session.

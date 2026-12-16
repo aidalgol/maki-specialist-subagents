@@ -16,15 +16,14 @@ Run `just format` to ensure all files are formatted, and `just lint` to ensure
 all files are REUSE compliant.
 
 Dispatch the relevant area specialists in one `delegate` `targets` call (your
-judgment; see `specialist_reviews` for prior coverage). Completion requires
-the report's coverage table to show every changed file passing, with no
-`UNCOVERED` entries, and the verdict to satisfy the verdict condition. All
-three canonical verdicts count as parsed review coverage; a missing or
-unknown verdict counts as nothing and is a cache miss. Only `approve` and
+judgment). Completion requires the report's coverage table to show every
+changed file passing, with no `UNCOVERED` entries, and the verdict to satisfy
+the verdict condition. All three canonical verdicts count as parsed review
+coverage; a missing or unknown verdict counts as nothing. Only `approve` and
 `approve-with-suggestions` satisfy the completion gate (once coverage is
 complete); `request-changes` leaves blocking findings unresolved. Report
 remaining findings to the user instead of fixing them or rerunning the
-review. Previously reviewed content returns instantly from the ledger.
+review. Every review dispatch runs a fresh specialist session.
 
 - `lua-code-reviewer` — Lua: handler error propagation, permission
   declarations, maki API use, code duplication (`lua/**/*.lua`, `spec/**/*.lua`).

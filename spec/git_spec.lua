@@ -2,21 +2,12 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- git.lua pure half: hashing, porcelain parsing, glob matching, path checks.
+-- git.lua pure half: porcelain parsing, glob matching, path checks.
 
 local lu = require("luaunit")
 
 local TestGit = {}
 local Git = require("specialist_subagents.git")
-
-function TestGit:test_fnv1a_deterministic_sensitive_well_formed()
-    local a = Git.fnv1a("hello")
-    lu.assertEquals(a, Git.fnv1a("hello"))
-    lu.assertTrue(a ~= Git.fnv1a("hellp"), "one byte changes the hash")
-    lu.assertEquals(#a, 16)
-    lu.assertTrue(a:match("^[0-9a-f]+$") ~= nil, "hex output")
-    lu.assertEquals(Git.fnv1a(""), Git.fnv1a(""), "empty input is stable")
-end
 
 function TestGit:test_parse_porcelain_modified_untracked_staged()
     local entries = Git.parse_porcelain("M  lua/a.lua\0?? notes.md\0A  spec/new.lua\0")
@@ -76,14 +67,12 @@ function TestGit:test_validate_relpath_traversal_dashes_backslashes()
 end
 
 -- Regression: file_diff's rejected-path half. The documented contract is
--- (nil, error) when validate_relpath rejects the path -- "a fingerprint
--- must never be computed from a diff that was not actually read". Before
--- this fix, the code returned "", which callers (fingerprint_file hashed
--- `diff or ""`) read as a genuinely-read empty diff, so a refused path
--- fingerprinted as a clean one. Only the rejection half is under test
--- here: the happy path runs the real `git diff` through run_git
--- (maki.fn.jobstart) against a live host, which a spec never has; these
--- cases pin what the pure validate_relpath gate returns on refusal.
+-- (nil, error) when validate_relpath rejects the path: a refused path must
+-- never come back as a diff value. Before this fix, the code returned "",
+-- which callers read as a genuinely-read empty diff. Only the rejection
+-- half is under test here: the happy path runs the real `git diff` through
+-- run_git (maki.fn.jobstart) against a live host, which a spec never has;
+-- these cases pin what the pure validate_relpath gate returns on refusal.
 function TestGit:test_file_diff_rejected_paths_return_error_not_empty_diff()
     local cases = { "../escape", "-flag", "" }
     for i, relpath in ipairs(cases) do
@@ -95,15 +84,6 @@ function TestGit:test_file_diff_rejected_paths_return_error_not_empty_diff()
         )
         lu.assertTrue(err ~= nil, "case " .. i .. ": a rejected path reports its error, not an empty diff")
     end
-end
-
-function TestGit:test_compose_fingerprint_binds_base_path_and_payload()
-    local base = Git.compose_fingerprint("oid", "a.lua", "p1")
-    lu.assertEquals(base, Git.compose_fingerprint("oid", "a.lua", "p1"))
-    lu.assertTrue(base ~= Git.compose_fingerprint("oid2", "a.lua", "p1"))
-    lu.assertTrue(base ~= Git.compose_fingerprint("oid", "b.lua", "p1"))
-    lu.assertTrue(base ~= Git.compose_fingerprint("oid", "a.lua", "p2"))
-    lu.assertTrue(Git.compose_fingerprint(nil, "a.lua", "p") ~= nil, "works without a base commit")
 end
 
 function TestGit:test_filter_by_globs_nil_keeps_everything()

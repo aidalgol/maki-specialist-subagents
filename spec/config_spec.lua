@@ -16,7 +16,6 @@ function TestConfig:test_defaults()
     lu.assertEquals(Config.iteration_cap, 3)
     lu.assertEquals(Config.strict_claims, false)
     lu.assertEquals(Config.review_files_cap, 2000)
-    lu.assertEquals(Config.ledger_cap, 500)
     lu.assertEquals(Config.permission_relay, true)
 end
 

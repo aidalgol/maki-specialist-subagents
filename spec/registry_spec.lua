@@ -7,9 +7,9 @@
 -- documented contract is unit-tested: healthy merges and project-wins
 -- duplicates, broken and warn-only definitions, the scan-failure branches
 -- (fail closed, missing root, yield limitation), plus Registry.get,
--- read_body and summarize. The yield-failure classifier is covered too. The
--- CONTRIBUTING.md manual checklists cover the yield limitation and the
--- read-denial case; the rest is unit-tested here.
+-- read_body and summarize. The yield-failure and missing-file classifiers are
+-- covered too. The CONTRIBUTING.md manual checklists cover the yield
+-- limitation and the read-denial case; the rest is unit-tested here.
 
 local lu = require("luaunit")
 
@@ -155,6 +155,28 @@ function TestRegistry:test_is_host_yield_error_rejects_nil_empty_and_unrelated_t
     lu.assertFalse(Registry.is_host_yield_error(nil))
     lu.assertFalse(Registry.is_host_yield_error(""))
     lu.assertFalse(Registry.is_host_yield_error("permission denied"))
+end
+
+-- read_error_is_missing classifies a host error text as "plain missing
+-- file" versus a real failure for the scan-failure branch: a plain missing
+-- directory is the quiet empty-root case, while anything else is a real
+-- failure. The host renders ENOENT capitalised ("No such file or
+-- directory"), so the match is case-insensitive.
+function TestRegistry:test_read_error_is_missing_matches_host_enoent_casing()
+    lu.assertIsTrue(Registry.read_error_is_missing("No such file or directory (os error 2)"))
+    lu.assertIsTrue(Registry.read_error_is_missing("no such file or directory"))
+    lu.assertIsTrue(Registry.read_error_is_missing("file not found: /x/specialists"))
+    lu.assertIsTrue(Registry.read_error_is_missing("Not Found"))
+end
+
+-- Negative case: a real read failure must not be mistaken for a missing
+-- directory, or the scan-failure branch would hide it behind an empty root.
+function TestRegistry:test_read_error_is_missing_rejects_real_read_failures()
+    lu.assertIsFalse(Registry.read_error_is_missing("Permission denied (os error 13)"))
+    lu.assertIsFalse(Registry.read_error_is_missing("is a directory"))
+    lu.assertIsFalse(Registry.read_error_is_missing("file exceeds the 1048576-byte read limit"))
+    lu.assertIsFalse(Registry.read_error_is_missing(""))
+    lu.assertIsFalse(Registry.read_error_is_missing(nil))
 end
 
 -- Healthy global + project roots are both discovered, and a name defined in

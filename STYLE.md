@@ -64,8 +64,8 @@ branches for needs the repository does not have.
 ### Module structure
 
 A module is a locals section, then `local M = {}`, `M.*` function
-definitions, then `return M`. Pure-core modules (ledger.lua, report.lua,
-spec.lua) define the whole contract on `M`.
+definitions, then `return M`. Pure-core modules (report.lua, spec.lua)
+define the whole contract on `M`.
 
 The repo splits every module the same way: Maki-independent logic in a
 **pure core** above a marked host section, host plumbing below it. The host
@@ -180,9 +180,8 @@ banner uses `--` comments:
 
 The purpose comment below the banner is a few lines: what the module is, its
 role in the plugin, and the constraints that matter to a reader (the `Pure
-Lua:` line above, or ledger.lua's note that its pure core sits above a single
-persistence choke point). Write it as prose, and keep it true when behaviour
-changes.
+Lua:` line above, or git.lua's note that its git channel stays git-only,
+permanently). Write it as prose, and keep it true when behaviour changes.
 
 #### Function-level comments
 
@@ -232,7 +231,7 @@ Apply the following rules to error-handling code:
   the handler boundary.
 - A handler that opens a specialist session closes it on every path —
   success, error, cancel. A dispatch that fails purges its in-flight
-  bookkeeping (sessions, claims, ledger in-flight keys).
+  bookkeeping (sessions, claims, running-dispatch entries).
 
 ### Tests
 
@@ -245,11 +244,9 @@ The pure cores under test are deliberately maki-independent. Each exposes a
 host-free surface:
 
 - `spec.lua` — definition validation.
-- `ledger.lua` — the review cache, join keys, iteration counters, claim
-  overlap, in-flight registry.
 - `report.lua` — verdict and finding parsing, caller-facing report text.
-- `git.lua` — the pure half: hashing, porcelain parsing, glob matching,
-  path validation.
+- `git.lua` — the pure half: porcelain parsing, glob matching, path
+  validation.
 - `permissions.lua` — scope signatures, the per-session relay cache,
   decision mapping, prompt-line rendering, and the registry and attribution
   helpers; `identify` accepts a plain ctx table with `task_id`/`session_id`
@@ -258,8 +255,9 @@ host-free surface:
 - `compat.lua` — tolerant module loading: dotted name with a file-relative
   fallback.
 - `config.lua` — defaults and `setup()` merge rules.
-- `dispatch.lua` — input normalization, invoker policy, review-cache replay,
-  claim registration.
+- `dispatch.lua` — input normalization, invoker policy, iteration
+  bookkeeping, claim overlap and registration, running-dispatch bookkeeping,
+  scope helpers.
 - `session_builder.lua` — preamble framing, per-type tool-set selection,
   the local-delegate adapter.
 - `ui.lua` — view rendering helpers (win opts).
@@ -307,6 +305,6 @@ checklist in [`TESTING.md`](./TESTING.md#manual-test-list).
 The canonical security and permission model is
 [`SECURITY.md`](./SECURITY.md): trust domains and boundaries, permission
 grants, privileged operations and their enforcement, the permission relay,
-review-report and ledger integrity, resource controls, and the complete
+review-report and coverage handling, resource controls, and the complete
 configuration reference. User-facing permission setup stays in
 [`README.md`](./README.md#permissions-guidance).

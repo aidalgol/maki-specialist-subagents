@@ -107,50 +107,6 @@ function TestReport:test_verdict_unknown_tokens_are_rejected()
     end
 end
 
--- Canonical verdict vocabulary shared with dispatch: only the three canonical
--- tokens count, and precedence ranks them worst-wins.
-function TestReport:test_is_known_verdict_accepts_only_the_three_canonical_tokens()
-    for _, token in ipairs({ "approve", "approve-with-suggestions", "request-changes" }) do
-        lu.assertTrue(Report.is_known_verdict(token), token)
-    end
-    for _, token in ipairs({
-        "approved",
-        "approve with suggestions",
-        "approved-with-suggestions",
-        "request changes",
-        "changes-requested",
-        "APPROVE",
-        "maybe",
-        "",
-    }) do
-        lu.assertFalse(Report.is_known_verdict(token), token)
-    end
-    for _, value in ipairs({ 42, true, {}, function() end }) do
-        lu.assertFalse(Report.is_known_verdict(value), tostring(value))
-    end
-    lu.assertFalse(Report.is_known_verdict(nil), "nil is not a known verdict")
-end
-
-function TestReport:test_verdict_precedence_ranks_canonical_tokens_and_nils_others()
-    lu.assertEquals(Report.verdict_precedence("approve"), 0)
-    lu.assertEquals(Report.verdict_precedence("approve-with-suggestions"), 1)
-    lu.assertEquals(Report.verdict_precedence("request-changes"), 2)
-    for _, value in ipairs({
-        "approved",
-        "approve with suggestions",
-        "request changes",
-        "maybe",
-        "APPROVE",
-        "",
-        42,
-        true,
-        {},
-    }) do
-        lu.assertNil(Report.verdict_precedence(value), tostring(value))
-    end
-    lu.assertNil(Report.verdict_precedence(nil))
-end
-
 function TestReport:test_findings_numbered_block()
     local f = Report.parse_findings("FINDINGS:\n1. first\n2. second")
     lu.assertEquals(#f, 2)
@@ -441,20 +397,19 @@ function TestReport:test_parse_review_garbage_degrades_to_raw()
     lu.assertEquals(p.raw, "this model ignored the contract entirely")
 end
 
-function TestReport:test_format_target_review_section_carries_verdict_and_flags()
+function TestReport:test_format_target_review_section_carries_verdict()
     local text = Report.format_target({
         specialist = "scss-reviewer",
         kind = "review",
         status = "done",
         verdict = "approve",
-        cached = true,
         scope_files = { "a.scss" },
         chain = {},
         warnings = {},
         tokens = { input = 1200, output = 300 },
         duration_ms = 45000,
     })
-    lu.assertStrContains(text, "scss-reviewer (review) -- approve [CACHED REVIEW]")
+    lu.assertStrContains(text, "scss-reviewer (review) -- approve")
     lu.assertStrContains(text, "Files: a.scss")
     lu.assertStrContains(text, "1.2k in / 0.3k out")
     lu.assertStrContains(text, "Chain: main")
@@ -504,13 +459,14 @@ end
 
 function TestReport:test_format_coverage_table_and_uncovered_suggestions()
     local text = Report.format_coverage({
-        { path = "a.scss", specialist = "scss-reviewer", verdict = "approve", cached = true },
+        { path = "a.scss", specialist = "scss-reviewer", verdict = "approve" },
     }, {
         { path = "src/x.lua", suggestion = { specialist = "lua-code-reviewer", glob = "lua/**/*.lua" } },
     })
     lu.assertStrContains(text, "Review coverage:")
     lu.assertStrContains(text, "a.scss")
-    lu.assertStrContains(text, "approve (CACHED)")
+    lu.assertStrContains(text, "approve")
+    lu.assertNotStrContains(text, "CACHED")
     lu.assertStrContains(text, "UNCOVERED")
     lu.assertStrContains(text, "src/x.lua")
     lu.assertStrContains(text, "suggested: lua-code-reviewer")
@@ -521,15 +477,15 @@ function TestReport:test_format_coverage_empty_input_is_empty()
 end
 
 -- Two specialists covering one file render on one row, comma-joined, with
--- each verdict carrying its own (CACHED) suffix. A single-specialist row is
--- unchanged from the legacy format.
+-- each verdict on its own entry. A single-specialist row is unchanged from
+-- the legacy format.
 function TestReport:test_format_coverage_renders_multi_specialist_rows()
     local text = Report.format_coverage({
         {
             path = "a.lua",
             reviewers = {
                 { specialist = "new-reviewer", verdict = "request-changes" },
-                { specialist = "old-reviewer", verdict = "approve", cached = true },
+                { specialist = "old-reviewer", verdict = "approve" },
             },
         },
         { path = "b.lua", reviewers = {
@@ -537,7 +493,8 @@ function TestReport:test_format_coverage_renders_multi_specialist_rows()
         } },
     }, nil)
     lu.assertStrContains(text, "new-reviewer, old-reviewer")
-    lu.assertStrContains(text, "request-changes, approve (CACHED)")
+    lu.assertStrContains(text, "request-changes, approve")
+    lu.assertNotStrContains(text, "CACHED")
     lu.assertStrContains(text, "solo-reviewer")
     lu.assertStrContains(text, "b.lua")
     -- no format change for the single-specialist case
@@ -717,12 +674,12 @@ function TestReport:test_format_coverage_longer_verdict_column_is_not_truncated_
             path = "lua/y.lua",
             specialist = "lua-code-reviewer",
             verdict = "approve-with-suggestions",
-            cached = true,
         },
     }, nil)
     local row = string.format(" %-46s %-24s %s", "lua/x.lua", "lua-code-reviewer", "approve-with-suggestions")
     lu.assertTrue(text:find(row, 1, true) ~= nil, "longer verdict keeps the row alignment intact")
-    lu.assertStrContains(text, "approve-with-suggestions (CACHED)")
+    lu.assertStrContains(text, "approve-with-suggestions")
+    lu.assertNotStrContains(text, "CACHED")
 end
 
 function TestReport:test_format_aggregate_consult_result_renders_without_review_machinery()
@@ -984,8 +941,8 @@ function TestReport:test_format_target_verdict_with_summary_only_hides_raw()
 end
 
 -- A legacy row (no reviewers list) that never got a review renders
--- UNREVIEWED, matching reviews_lookup's wording; a reviewers-list entry
--- without a verdict is still just unparsed.
+-- UNREVIEWED; a reviewers-list entry without a verdict is still just
+-- unparsed.
 function TestReport:test_format_coverage_legacy_row_without_verdict_is_unreviewed()
     local text = Report.format_coverage({
         { path = "a.lua", specialist = "r", verdict = nil },

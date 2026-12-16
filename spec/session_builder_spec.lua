@@ -4,8 +4,9 @@
 
 -- The review report tail is a machine contract: Report.parse_verdict /
 -- parse_summary / parse_findings key on these exact markers, and a missing or
--- unknown verdict counts as nothing and is a cache miss. These cases pin the
--- preamble's instruction so the wording cannot drift away from the parser.
+-- unknown verdict counts as nothing and satisfies no coverage or completion
+-- gate. These cases pin the preamble's instruction so the wording cannot drift
+-- away from the parser.
 
 local lu = require("luaunit")
 
@@ -27,7 +28,10 @@ function TestSessionBuilder:test_review_preamble_states_the_machine_readable_tai
         p:find("All three canonical verdicts count as parsed review coverage", 1, true) ~= nil,
         "parsed-coverage rule stated"
     )
-    lu.assertTrue(p:find("counts as nothing and is a cache miss", 1, true) ~= nil, "unparsable-tail consequence stated")
+    lu.assertTrue(
+        p:find("counts as nothing and satisfies no coverage or completion gate", 1, true) ~= nil,
+        "unparsable-tail consequence stated"
+    )
     lu.assertTrue(
         p:find("Only `approve` and `approve-with-suggestions` satisfy the completion gate", 1, true) ~= nil,
         "completion-gate condition stated"
@@ -164,6 +168,30 @@ function TestSessionBuilder:test_local_delegate_success_path_returns_text_and_ni
     lu.assertEquals(err, nil)
 end
 
+-- The nested delegate tool advertises the harness pipeline it actually runs
+-- (policy, budgets, claims) and offers no removed force_review field on any
+-- target.
+function TestSessionBuilder:test_local_delegate_description_and_schema_omit_force_review()
+    local tool = SB.build_local_delegate(
+        nil,
+        { name = "test-engineer", chain = {} },
+        { { name = "scss-reviewer", description = "d" } },
+        function()
+            return "ok"
+        end
+    )
+    lu.assertStrContains(tool.delegate.description, "(policy, budgets, claims)")
+    lu.assertStrContains(tool.delegate.description, "scss-reviewer (review)")
+    lu.assertNotStrContains(tool.delegate.description, "cache")
+    local schema = tool.delegate.input_schema
+    lu.assertNil(schema.properties.force_review, "force_review is not a top-level input")
+    local target = schema.properties["scss-reviewer"]
+    lu.assertNil(target.properties.force_review, "force_review is not a per-target field")
+    for _, name in ipairs(target.required) do
+        lu.assertNotEquals(name, "force_review")
+    end
+end
+
 -- The capability-less-tool fix: select_tool_defs, parse_capability_less, and
 -- reduce_defs_on_error are pure, so the exclusion classes and the retry
 -- ladder are pinned without a live maki.
@@ -188,7 +216,6 @@ for _, name in ipairs({
     "task",
     "question",
     "delegate",
-    "specialist_reviews",
 }) do
     FAKE_DEFS[#FAKE_DEFS + 1] = { name = name }
 end

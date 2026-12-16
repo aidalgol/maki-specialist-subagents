@@ -20,11 +20,10 @@ Run with the command `just test`.
 
 The `e2e/` directory holds a bats suite that drives the `maki` CLI
 headlessly against a fixture repository. It covers plugin tool registration,
-review fan-outs and the review cache, task dispatch, in-flight joins, path
-claims, and purge on raise. Background refusal and ledger corruption handling
-are unit tests now (`spec/dispatch_spec.lua`, `spec/ledger_spec.lua`), not e2e
-cases. The behaviors that need a live TUI session are listed under [Manual
-test list](#manual-test-list).
+review fan-outs, task dispatch, path claims, and purge on raise. Background
+refusal is a unit test (`spec/dispatch_spec.lua`), not an e2e case. The
+behaviors that need a live TUI session are listed under [Manual test
+list](#manual-test-list).
 
 Every test builds its own fixture repository in a temporary directory: one
 committed source file plus a small working-tree change, the plugin core
@@ -36,8 +35,8 @@ The suite runs live model turns (except the model-free `e2e/load.bats`);
 the model is specified by the environment variable `E2E_MODEL`.
 
 Run the whole suite with the command `just e2e MODEL_ID`, one file
-with `E2E_MODEL=MODEL_ID bats e2e/review-cache.bats`, or one test with
-`E2E_MODEL=MODEL_ID bats --filter "cache hit" e2e`.
+with `E2E_MODEL=MODEL_ID bats e2e/review.bats`, or one test with
+`E2E_MODEL=MODEL_ID bats --filter "review fan-out" e2e`.
 
 ## Manual test list
 

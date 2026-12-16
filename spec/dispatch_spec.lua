@@ -3,9 +3,10 @@
 -- SPDX-License-Identifier: MIT
 
 -- Dispatch pure surface: input normalization, the policy engine (cycle
--- checks, review depth cap, main-only task/consult dispatches), the
--- running-dispatch registry, headless background refusal, and the action
--- handler (status, and the message -> maki.session.notify fallback).
+-- checks, review depth cap, main-only task/consult dispatches), iteration
+-- bookkeeping, claim overlap, the snapshot resolver, the running-dispatch
+-- registry, headless background refusal, and the action handler (status, and
+-- the message -> maki.session.notify fallback).
 -- The action tests stub _G.maki; setUp and tearDown clear it so the
 -- hostless-guard test still sees no host.
 
@@ -24,17 +25,16 @@ local review_spec = { name = "scss-reviewer", type = "review" }
 local impl_spec = { name = "test-engineer", type = "implementation" }
 
 -- Clean plugin-lifetime state before and after every method: the dispatch
--- tables (ledgers, iterations, claims, finished, running) and the
--- Registry's catalog cache. A method that fails mid-assert must not leave
--- residue behind for the methods that follow.
+-- tables (iterations, claims, active, running, seq) and the Registry's
+-- catalog cache. A method that fails mid-assert must not leave residue
+-- behind for the methods that follow.
 local function reset_dispatch_state()
     local Registry = require("specialist_subagents.registry")
-    Dispatch._state.ledgers = {}
     Dispatch._state.iterations = {}
     Dispatch._state.claims = {}
     Dispatch._state.active = 0
-    Dispatch._state.finished = {}
     Dispatch._state.running = {}
+    Dispatch._state.seq = 0
     Registry._cache = nil
 end
 
@@ -63,7 +63,7 @@ function TestDispatch:test_normalize_input_scalar_form_gets_defaults()
     lu.assertEquals(targets[1].scope.basis, "changed")
     lu.assertEquals(targets[1].scope.files, {})
     lu.assertEquals(targets[1].claims, {})
-    lu.assertEquals(targets[1].force_review, false)
+    lu.assertNil(targets[1].force_review, "force_review is removed from the target shape")
 end
 
 function TestDispatch:test_normalize_input_targets_list_form()
@@ -74,7 +74,6 @@ function TestDispatch:test_normalize_input_targets_list_form()
                 specialist = "b",
                 brief = "y",
                 kind = "review",
-                force_review = true,
                 scope = { files = { "**/*.lua" }, basis = "plan" },
                 claims = { "src/**" },
             },
@@ -203,136 +202,6 @@ function TestDispatch:test_policy_nested_review_kind_on_review_type_specialist_s
     lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b", kind = "review" }, review_spec, invoker))
 end
 
--- Regression: the recent-finished handoff lives on the plugin-lifetime
--- State, not on the per-project ledger state (which has no finished table).
--- The wrong-table version crashed every completing review with
--- "attempt to index nil with string" at store_finished.
-function TestDispatch:test_finished_handoff_stored_on_state_bounded_at_max_finished()
-    Dispatch._store_finished("handoff-regression", { status = "done", verdict = "approve" })
-    local fin = Dispatch._state.finished["handoff-regression"]
-    lu.assertTrue(fin ~= nil, "handoff stored on State.finished")
-    lu.assertEquals(fin.result.verdict, "approve")
-    lu.assertEquals(type(fin.at), "number")
-    for i = 1, 60 do
-        Dispatch._store_finished("bound-" .. i, { status = "done" })
-    end
-    local n = 0
-    for _ in pairs(Dispatch._state.finished) do
-        n = n + 1
-    end
-    lu.assertTrue(n <= 50, "handoff bounded (got " .. n .. ")")
-    -- cleanup: leave no bound-* entries for later cases
-    for k in pairs(Dispatch._state.finished) do
-        Dispatch._state.finished[k] = nil
-    end
-end
-
--- Regression: an unparsable review satisfies nothing, the review cache
--- included. combined_verdict defaults to "approve", so a verdict-less
--- cached entry would approve unchanged files without any review running.
-function TestDispatch:test_review_cache_verdict_less_ledger_entries_are_cache_misses()
-    local Ledger = require("specialist_subagents.ledger")
-    local state = Ledger.new_state()
-    -- the review context the pipeline looks entries up under
-    local snap = {
-        files = {
-            { path = "a.lua", fingerprint = "fp1" },
-            { path = "b.lua", fingerprint = "fp2" },
-        },
-    }
-    local ctx = Ledger.context_key(snap.files)
-    Ledger.record(state, {
-        specialist = "r",
-        path = "a.lua",
-        fingerprint = "fp1",
-        context = ctx,
-        verdict = nil,
-        raw = "garbage without a verdict line",
-    })
-    Ledger.record(state, {
-        specialist = "r",
-        path = "b.lua",
-        fingerprint = "fp2",
-        context = ctx,
-        verdict = "approve",
-        raw = "SUMMARY: ok\nVERDICT: approve",
-    })
-    local target = { specialist = "r", kind = "review", scope = { files = {} } }
-    local spec = { name = "r" }
-
-    local files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#files, 2, "both scoped files resolved")
-    lu.assertEquals(#cached, 1, "only the verdict-bearing entry is cached")
-    for _, f in ipairs(files) do
-        if f.path == "a.lua" then
-            lu.assertEquals(f.cached, nil, "verdict-less entry is a cache miss")
-        else
-            lu.assertTrue(f.cached ~= nil, "b.lua carries its cached entry")
-            lu.assertEquals(f.cached.verdict, "approve")
-        end
-    end
-
-    -- positive case: a verdict-bearing entry is served from cache
-    Ledger.record(state, {
-        specialist = "r",
-        path = "a.lua",
-        fingerprint = "fp1",
-        context = ctx,
-        verdict = "request-changes",
-        raw = "SUMMARY: needs work\nVERDICT: request-changes",
-    })
-    files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#cached, 2, "both verdict-bearing entries cached")
-    for _, f in ipairs(files) do
-        lu.assertTrue(f.cached ~= nil)
-    end
-
-    -- force_review bypasses even a good cache entry
-    files, cached = Dispatch._resolve_review_files(state, target, spec, snap, true)
-    lu.assertEquals(#cached, 0, "force_review re-reviews everything")
-    for _, f in ipairs(files) do
-        lu.assertEquals(f.cached, nil)
-    end
-end
-
--- Regression: only the three canonical verdict tokens satisfy the review
--- cache. A persisted non-canonical verdict or alias is a cache miss, while a
--- canonical verdict is a hit.
-function TestDispatch:test_review_cache_non_canonical_verdicts_are_cache_misses()
-    local Ledger = require("specialist_subagents.ledger")
-    local state = Ledger.new_state()
-    local snap = { files = { { path = "a.lua", fingerprint = "fp1" } } }
-    local ctx = Ledger.context_key(snap.files)
-    local target = { specialist = "r", kind = "review", scope = { files = {} } }
-    local spec = { name = "r" }
-
-    for _, verdict in ipairs({ "maybe", "approved", "approve with suggestions", "request changes" }) do
-        Ledger.record(state, {
-            specialist = "r",
-            path = "a.lua",
-            fingerprint = "fp1",
-            context = ctx,
-            verdict = verdict,
-        })
-        local files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-        lu.assertEquals(#files, 1)
-        lu.assertEquals(#cached, 0, verdict .. " is not a cache hit")
-        lu.assertNil(files[1].cached, verdict .. " is a cache miss")
-    end
-    for _, verdict in ipairs({ "approve", "approve-with-suggestions", "request-changes" }) do
-        Ledger.record(state, {
-            specialist = "r",
-            path = "a.lua",
-            fingerprint = "fp1",
-            context = ctx,
-            verdict = verdict,
-        })
-        local files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-        lu.assertEquals(#cached, 1, verdict .. " is a cache hit")
-        lu.assertEquals(files[1].cached.verdict, verdict)
-    end
-end
-
 function TestDispatch:test_normalize_input_files_basis_round_trips_with_files_intact()
     local targets, err = Dispatch.normalize_input({
         specialist = "r",
@@ -352,10 +221,9 @@ function TestDispatch:test_normalize_input_files_basis_round_trips_with_files_in
     lu.assertEquals(targets[1].scope.basis, "changed")
 end
 
--- A files-basis scope caps its resolved glob union at Config.review_files_cap
--- after resolution: the surplus is dropped with a warning, never silently.
--- reviews_lookup runs the same files_snapshot the review dispatch does, so it
--- carries the cap and the warning.
+-- A files-basis scope resolves its glob union through maki.fs.glob and caps it
+-- at Config.review_files_cap after resolution, before the content reads: the
+-- surplus is dropped with a warning, never silently.
 function TestDispatch:test_files_basis_scope_truncates_at_review_files_cap_and_warns()
     local FakeFs = require("fake_fs")
     Config.review_files_cap = 5
@@ -366,16 +234,6 @@ function TestDispatch:test_files_basis_scope_truncates_at_review_files_cap_and_w
     local warnings = {}
     local content_reads = 0
     _G.maki = {
-        uv = {
-            cwd = function()
-                return "/tmp/proj"
-            end,
-        },
-        env = {
-            state_dir = function()
-                return "/state"
-            end,
-        },
         log = {
             warn = function(msg)
                 warnings[#warnings + 1] = msg
@@ -388,35 +246,98 @@ function TestDispatch:test_files_basis_scope_truncates_at_review_files_cap_and_w
                 return matched
             end,
             read = function(path)
-                if path:match("ledger%.json$") then
-                    return nil, "no such file"
-                end
                 content_reads = content_reads + 1
                 return "content of " .. path
             end,
         },
     }
 
-    local text, is_error = Dispatch.reviews_lookup({}, { basis = "files", files = { "*.lua" } })
+    local snap, err = Dispatch._files_snapshot("/tmp/proj", { basis = "files", files = { "*.lua" } })
 
-    lu.assertEquals(is_error, nil)
-    -- the resolved set stops at the cap: the three files past it never reach
-    -- the coverage table, and the cap runs before the fingerprinting reads
-    lu.assertStrContains(text, "0 of 5 file(s) have fresh ledger coverage")
-    lu.assertStrContains(text, "f05.lua")
-    lu.assertNotStrContains(text, "f06.lua")
+    lu.assertNil(err)
+    lu.assertEquals(#snap.files, 5, "the resolved set stops at the cap")
+    lu.assertEquals(snap.files[1].path, "f01.lua")
+    lu.assertEquals(snap.files[5].path, "f05.lua")
     lu.assertEquals(content_reads, 5, "only the kept files are read")
-    lu.assertEquals(#warnings, 1, "the cap is announced, not silent")
+    lu.assertEquals(#snap.warnings, 1, "the cap is announced, not silent")
+    lu.assertStrContains(snap.warnings[1], "file cap (5) reached; 3 file(s) not included")
+    lu.assertEquals(#warnings, 1, "the cap is also logged")
     lu.assertStrContains(warnings[1], "file cap (5) reached; 3 file(s) not included")
 
     -- negative case: a set exactly at the cap is not truncated and warns nothing
     Config.review_files_cap = 8
     warnings = {}
     content_reads = 0
-    text = Dispatch.reviews_lookup({}, { basis = "files", files = { "*.lua" } })
-    lu.assertStrContains(text, "0 of 8 file(s) have fresh ledger coverage")
+    snap, err = Dispatch._files_snapshot("/tmp/proj", { basis = "files", files = { "*.lua" } })
+    lu.assertNil(err)
+    lu.assertEquals(#snap.files, 8, "every file under the cap is kept")
     lu.assertEquals(content_reads, 8, "every file under the cap is read")
-    lu.assertEquals(#warnings, 0, "no cap warning at the bound")
+    lu.assertEquals(#snap.warnings, 0, "no cap warning at the bound")
+    lu.assertEquals(#warnings, 0, "nothing is logged at the bound")
+end
+
+-- Negative case: a glob result that is not a safe relative path inside the
+-- project root (traversal or leading dash) is refused and never read.
+function TestDispatch:test_files_basis_scope_refuses_out_of_root_and_dash_paths()
+    local FakeFs = require("fake_fs")
+    local reads = {}
+    _G.maki = {
+        log = {
+            warn = function() end,
+        },
+        fs = {
+            normalize = FakeFs.normalize,
+            joinpath = FakeFs.joinpath,
+            glob = function()
+                return { "../escape.lua", "-flag.lua", "a.lua" }
+            end,
+            read = function(path)
+                reads[#reads + 1] = path
+                return "content"
+            end,
+        },
+    }
+
+    local snap, err = Dispatch._files_snapshot("/tmp/proj", { basis = "files", files = { "*.lua" } })
+
+    lu.assertNil(err)
+    lu.assertEquals(#snap.files, 1, "only the safe path is kept")
+    lu.assertEquals(snap.files[1].path, "a.lua")
+    lu.assertEquals(#reads, 1, "refused paths are never read")
+    lu.assertEquals(#snap.warnings, 2, "each refused path is announced")
+    lu.assertStrContains(snap.warnings[1], "refused out-of-root path: ../escape.lua")
+    lu.assertStrContains(snap.warnings[2], "refused out-of-root path: -flag.lua")
+end
+
+-- Negative case: an empty files list and a glob that matches nothing refuse
+-- the snapshot with the documented error instead of an empty scope.
+function TestDispatch:test_files_basis_scope_refuses_empty_and_unmatched_scopes()
+    local snap, err = Dispatch._files_snapshot("/tmp/proj", { basis = "files", files = {} })
+    lu.assertNil(snap)
+    lu.assertEquals(err, 'basis = "files" needs scope.files')
+
+    _G.maki = {
+        log = {
+            warn = function() end,
+        },
+        fs = {
+            normalize = function(path)
+                return path
+            end,
+            joinpath = function(a, b)
+                return a .. "/" .. b
+            end,
+            glob = function()
+                return {}
+            end,
+            read = function()
+                error("an unmatched scope must not read files")
+            end,
+        },
+    }
+    snap, err = Dispatch._files_snapshot("/tmp/proj", { basis = "files", files = { "*.lua" } })
+    lu.assertNil(snap)
+    lu.assertEquals(err, "no files matched scope.files")
 end
 
 function TestDispatch:test_normalize_input_kind_consult_is_accepted()
@@ -480,311 +401,118 @@ function TestDispatch:test_policy_consults_are_main_only_but_run_on_both_special
 end
 
 -- ---------------------------------------------------------------------------
--- Cached-findings and coverage regressions (plan: comic-positive-buck)
+-- Iteration bookkeeping and claim overlap (pure helpers)
 -- ---------------------------------------------------------------------------
 
--- A partial cache hit must not replay cached findings: findings are
--- changeset-level free text stored on every per-file ledger entry, so a
--- cached finding's subject may be the one file that changed. The warning
--- must survive.
-function TestDispatch:test_partial_cache_hit_suppresses_cached_findings_but_keeps_warning()
-    local Ledger = require("specialist_subagents.ledger")
-    local state = Ledger.new_state()
-    local snap = {
-        files = {
-            { path = "a.lua", fingerprint = "fp-new" }, -- changed since the review
-            { path = "b.lua", fingerprint = "fp-b" },
-        },
-    }
-    -- the a.lua entry was reviewed under the OLD scope context (before a.lua
-    -- changed); the b.lua entry under the current one
-    local old_ctx = Ledger.context_key({
-        { path = "a.lua", fingerprint = "fp-old" },
-        { path = "b.lua", fingerprint = "fp-b" },
-    })
-    local ctx = Ledger.context_key(snap.files)
-    Ledger.record(state, {
-        specialist = "r",
-        path = "a.lua",
-        fingerprint = "fp-old",
-        context = old_ctx,
-        verdict = "request-changes",
-        findings = { { text = "stale finding on a.lua" } },
-        ts = 100,
-    })
-    Ledger.record(state, {
-        specialist = "r",
-        path = "b.lua",
-        fingerprint = "fp-b",
-        context = ctx,
-        verdict = "approve",
-        findings = {},
-        ts = 100,
-    })
-    local target = { specialist = "r", kind = "review", scope = { files = {} } }
-    local spec = { name = "r" }
-
-    local files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#cached, 1, "the changed file cache-misses")
-    lu.assertEquals(files[1].cached, nil)
-    lu.assertEquals(files[1].path, "a.lua")
-
-    local result = { warnings = {} }
-    Dispatch._apply_partial_cache(result, files, cached)
-    lu.assertEquals(result.findings, nil, "cached findings are not replayed on a partial hit")
-    lu.assertEquals(#result.warnings, 1)
-    lu.assertStrContains(result.warnings[1], "1 of 2 file(s) returned cached verdicts")
-    lu.assertStrContains(result.warnings[1], "approve")
-end
-
--- Full cache hit: every file is provably unchanged, so cached findings ARE
--- replayed (combined_verdict prefixes each finding with its entry's path).
-function TestDispatch:test_full_cache_hit_replays_cached_findings()
-    local verdict, findings = Dispatch._combined_verdict({
-        { path = "a.lua", verdict = "request-changes", findings = { { text = "fix x" } } },
-        { path = "b.lua", verdict = "approve", findings = {} },
-    })
-    lu.assertEquals(verdict, "request-changes")
-    lu.assertEquals(#findings, 1)
-    lu.assertStrContains(findings[1].text, "[a.lua] fix x")
-end
-
--- combined_verdict merges per-file verdicts with worst-wins precedence:
--- request-changes > approve-with-suggestions > approve, independent of order.
-function TestDispatch:test_combined_verdict_worst_verdict_wins_all_orderings()
-    local cases = {
-        { { "approve", "approve-with-suggestions", "request-changes" }, "request-changes" },
-        { { "approve", "request-changes", "approve-with-suggestions" }, "request-changes" },
-        { { "approve-with-suggestions", "approve", "request-changes" }, "request-changes" },
-        { { "approve-with-suggestions", "request-changes", "approve" }, "request-changes" },
-        { { "request-changes", "approve", "approve-with-suggestions" }, "request-changes" },
-        { { "request-changes", "approve-with-suggestions", "approve" }, "request-changes" },
-        { { "approve", "approve-with-suggestions" }, "approve-with-suggestions" },
-        { { "approve-with-suggestions", "approve" }, "approve-with-suggestions" },
-        { { "approve-with-suggestions", "approve-with-suggestions" }, "approve-with-suggestions" },
-        { { "approve", "approve" }, "approve" },
-        { { "approve", "request-changes" }, "request-changes" },
-        { { "request-changes", "approve" }, "request-changes" },
-        { { "approve-with-suggestions", "request-changes" }, "request-changes" },
-        { { "request-changes", "approve-with-suggestions" }, "request-changes" },
-    }
-    for _, case in ipairs(cases) do
-        local entries = {}
-        for i, verdict in ipairs(case[1]) do
-            entries[i] = { path = "p" .. i, verdict = verdict, findings = {} }
-        end
-        lu.assertEquals(Dispatch._combined_verdict(entries), case[2], table.concat(case[1], ", "))
-    end
-    lu.assertEquals(Dispatch._combined_verdict({}), "approve", "empty defaults to approve")
-end
-
--- Cache replay preserves ranked finding identity (id and severity) while
--- prefixing text with the entry's path; legacy rows still produce { n, text }.
-function TestDispatch:test_combined_verdict_replays_ranked_and_legacy_findings_with_path_prefix()
-    local verdict, findings = Dispatch._combined_verdict({
-        {
-            path = "a.lua",
-            verdict = "approve-with-suggestions",
-            findings = {
-                { id = "H2", severity = "high", text = "fix high" },
-                { id = "N1", severity = "nit", text = "nit wording" },
-            },
-        },
-        {
-            path = "b.lua",
-            verdict = "approve",
-            findings = { { n = 5, text = "legacy item" } },
-        },
-    })
-    lu.assertEquals(verdict, "approve-with-suggestions")
-    lu.assertEquals(findings, {
-        { id = "H2", severity = "high", text = "[a.lua] fix high" },
-        { id = "N1", severity = "nit", text = "[a.lua] nit wording" },
-        { n = 1, text = "[b.lua] legacy item" },
-    })
-end
-
--- reviews_lookup renders the longer approve-with-suggestions verdict in its
--- column without truncation or misalignment.
-function TestDispatch:test_reviews_lookup_renders_approve_with_suggestions_without_truncation()
-    local Ledger = require("specialist_subagents.ledger")
-    local Git = require("specialist_subagents.git")
-    local FakeFs = require("fake_fs")
-    local content = "content of /tmp/proj/a.lua"
-    local fingerprint = Git.fnv1a(content)
-    local context = Ledger.context_key({ { path = "a.lua", fingerprint = fingerprint } })
-    local state = Ledger.new_state()
-    Ledger.record(state, {
-        specialist = "lua-code-reviewer",
-        path = "a.lua",
-        fingerprint = fingerprint,
-        context = context,
-        verdict = "approve-with-suggestions",
-    })
-    Dispatch._state.ledgers["/tmp/proj"] = state
-    _G.maki = {
-        uv = {
-            cwd = function()
-                return "/tmp/proj"
-            end,
-        },
-        env = {
-            state_dir = function()
-                return "/state"
-            end,
-        },
-        log = {
-            warn = function() end,
-        },
-        fs = {
-            normalize = FakeFs.normalize,
-            joinpath = FakeFs.joinpath,
-            glob = function()
-                return { "a.lua" }
-            end,
-            read = function(path)
-                if path:match("ledger%.json$") then
-                    return nil, "no such file"
-                end
-                return content
-            end,
-        },
-    }
-
-    local text, is_error = Dispatch.reviews_lookup({}, { basis = "files", files = { "*.lua" } })
-    lu.assertEquals(is_error, nil)
-    lu.assertStrContains(text, "1 of 1 file(s) have fresh ledger coverage")
-    local row_prefix = string.format(" %-46s %-24s %-24s ", "a.lua", "lua-code-reviewer", "approve-with-suggestions")
-    lu.assertTrue(text:find(row_prefix, 1, true) ~= nil, "verdict row keeps its column alignment")
-    lu.assertStrContains(text, "(age unknown)")
-end
-
--- Regression: a persisted non-canonical verdict is not fresh coverage and
--- renders as "unparsed" rather than echoing the unknown token.
-function TestDispatch:test_reviews_lookup_non_canonical_verdict_is_unparsed_not_fresh()
-    local Ledger = require("specialist_subagents.ledger")
-    local Git = require("specialist_subagents.git")
-    local FakeFs = require("fake_fs")
-    local content = "content of /tmp/proj/a.lua"
-    local fingerprint = Git.fnv1a(content)
-    local context = Ledger.context_key({ { path = "a.lua", fingerprint = fingerprint } })
-    local state = Ledger.new_state()
-    Ledger.record(state, {
-        specialist = "lua-code-reviewer",
-        path = "a.lua",
-        fingerprint = fingerprint,
-        context = context,
-        verdict = "maybe",
-    })
-    Dispatch._state.ledgers["/tmp/proj"] = state
-    _G.maki = {
-        uv = {
-            cwd = function()
-                return "/tmp/proj"
-            end,
-        },
-        env = {
-            state_dir = function()
-                return "/state"
-            end,
-        },
-        log = {
-            warn = function() end,
-        },
-        fs = {
-            normalize = FakeFs.normalize,
-            joinpath = FakeFs.joinpath,
-            glob = function()
-                return { "a.lua" }
-            end,
-            read = function(path)
-                if path:match("ledger%.json$") then
-                    return nil, "no such file"
-                end
-                return content
-            end,
-        },
-    }
-
-    local text, is_error = Dispatch.reviews_lookup({}, { basis = "files", files = { "*.lua" } })
-    lu.assertEquals(is_error, nil)
-    lu.assertStrContains(text, "0 of 1 file(s) have fresh ledger coverage")
-    lu.assertStrContains(text, "unparsed")
-    lu.assertNotStrContains(text, "maybe")
-    lu.assertStrContains(text, "stale context")
-    local row_prefix = string.format(" %-46s %-24s %-24s ", "a.lua", "lua-code-reviewer", "unparsed")
-    lu.assertTrue(text:find(row_prefix, 1, true) ~= nil, "unknown verdict renders as unparsed")
-end
-
--- _resolve_review_files returns the review context as a third value: the
--- Ledger.context_key over the full scoped row set (fresh and cached files
--- alike). A full-scope cache hit requires every recorded entry to carry
--- exactly that context -- a mix of contexts never combines into a hit, and
--- any scoped change moves the context and empties the cache.
-function TestDispatch:test_resolve_review_files_context_drives_full_cache_hit()
-    local Ledger = require("specialist_subagents.ledger")
-    local state = Ledger.new_state()
-    local snap = {
-        files = {
-            { path = "a.lua", fingerprint = "fa" },
-            { path = "b.lua", fingerprint = "fb" },
-        },
-    }
-    local target = { specialist = "r", kind = "review", scope = { files = {} } }
-    local spec = { name = "r" }
-
-    local files, cached, context = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#files, 2)
+-- Per-(implementer, reviewer, scope) iteration counters shared across turns
+-- with TTL expiry: this blocks an infinite fix<->re-review ping-pong.
+function TestDispatch:test_iteration_counting_with_ttl()
+    local it = {}
+    local key = Dispatch.iteration_key("main", "reviewer", { "a.lua" })
+    lu.assertEquals(Dispatch.count_iterations(it, key, 100, 3600), 0)
+    lu.assertEquals(Dispatch.bump_iterations(it, key, 100), 1, "bump creates and counts the first round")
+    lu.assertEquals(Dispatch.bump_iterations(it, key, 101), 2, "bump returns the new count")
+    lu.assertEquals(Dispatch.count_iterations(it, key, 101, 3600), 2)
     lu.assertEquals(
-        context,
-        Ledger.context_key(snap.files),
-        "the third return value is context_key over the full scoped row set"
+        Dispatch.count_iterations(it, Dispatch.iteration_key("impl", "reviewer", { "a.lua" }), 101, 3600),
+        0,
+        "other implementers count separately"
     )
-
-    -- entries recorded under two different contexts (each fingerprint
-    -- matching its file) never combine into a hit for this scope's context
-    Ledger.record(state, {
-        specialist = "r",
-        path = "a.lua",
-        fingerprint = "fa",
-        context = "review-context-a",
-        verdict = "approve",
-        ts = 1,
-    })
-    Ledger.record(state, {
-        specialist = "r",
-        path = "b.lua",
-        fingerprint = "fb",
-        context = "review-context-b",
-        verdict = "approve",
-        ts = 1,
-    })
-    files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#cached, 0, "no single review saw this scope's context: nothing hits")
-
-    -- recording under exactly the scope's context yields the full cache hit
-    for _, row in ipairs(snap.files) do
-        Ledger.record(state, {
-            specialist = "r",
-            path = row.path,
-            fingerprint = row.fingerprint,
-            context = context,
-            verdict = "approve",
-            ts = 2,
-        })
-    end
-    files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#cached, 2, "entries carrying exactly the scope context all hit")
-    for _, f in ipairs(files) do
-        lu.assertTrue(f.cached ~= nil)
-    end
-
-    -- a sibling fingerprint change moves the context: the hit is gone
-    snap.files[2].fingerprint = "fb-changed"
-    files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#cached, 0, "a scoped change moves the context and empties the cache")
+    lu.assertEquals(Dispatch.count_iterations(it, key, 101 + 3601, 3600), 0, "expired entries reset")
 end
 
+function TestDispatch:test_iteration_key_is_scope_order_independent_and_sensitive()
+    lu.assertEquals(
+        Dispatch.iteration_key("main", "r", { "b.lua", "a.lua" }),
+        Dispatch.iteration_key("main", "r", { "a.lua", "b.lua" }),
+        "scope order does not matter"
+    )
+    lu.assertEquals(
+        Dispatch.iteration_key(nil, "r", {}),
+        Dispatch.iteration_key("main", "r", nil),
+        "nil scope and implementer are both total"
+    )
+    lu.assertTrue(
+        Dispatch.iteration_key("main", "r", { "a.lua" }) ~= Dispatch.iteration_key("main", "r", { "b.lua" }),
+        "a scope change keys separately"
+    )
+    lu.assertTrue(
+        Dispatch.iteration_key("impl", "r", { "a.lua" }) ~= Dispatch.iteration_key("main", "r", { "a.lua" }),
+        "a different implementer keys separately"
+    )
+    lu.assertTrue(
+        Dispatch.iteration_key("main", "other", { "a.lua" }) ~= Dispatch.iteration_key("main", "r", { "a.lua" }),
+        "a different reviewer keys separately"
+    )
+end
+
+-- Claims: glob overlap detection for path claims. It over-approximates on
+-- purpose but compares literal prefix and suffix around wildcards so
+-- `src/*.lua` and `src/*.rs` do not collide.
+function TestDispatch:test_claims_overlap_prefixes_and_suffixes()
+    lu.assertTrue(Dispatch.claims_overlap("src/*.lua", "src/**"), "prefix subset overlaps")
+    lu.assertTrue(Dispatch.claims_overlap("docs/**", "docs/guide.md"), "glob overlaps literal inside it")
+    lu.assertTrue(Dispatch.claims_overlap("a.md", "a.md"), "identical literals overlap")
+    lu.assertTrue(Dispatch.claims_overlap("**/*.scss", "styles/x.scss"))
+    lu.assertEquals(Dispatch.claims_overlap("src/*.lua", "src/*.rs"), false, "differing suffixes do not overlap")
+    lu.assertEquals(Dispatch.claims_overlap("src/*.lua", "lib/*.lua"), false, "differing prefixes do not overlap")
+end
+
+function TestDispatch:test_find_claim_conflicts_names_the_owner()
+    local active = {
+        { owner = "test-engineer", claims = { "spec/**" } },
+        { owner = "other", claims = { "README.md" } },
+    }
+    local conflicts = Dispatch.find_claim_conflicts(active, { "spec/new_test.lua", "lua/x.lua" })
+    lu.assertEquals(#conflicts, 1)
+    lu.assertStrContains(conflicts[1], "spec/**")
+    lu.assertStrContains(conflicts[1], "test-engineer")
+    lu.assertEquals(#Dispatch.find_claim_conflicts(active, { "lua/x.lua" }), 0)
+end
+
+-- Regression: the same-dispatch self-overlap exemption. The optional third
+-- parameter, a skip predicate, must drop exactly the rows it accepts -- here
+-- the same-dispatch impl row -- while rows of other owners and other
+-- dispatch ids still conflict. The untagged legacy row runs against the
+-- predicate too (nil dispatch_id) without raising; its claims do not
+-- overlap, so it yields no conflict either way.
+function TestDispatch:test_find_claim_conflicts_skip_predicate_honors_row()
+    local active = {
+        { owner = "impl", dispatch_id = 7, claims = { "src/**" } },
+        { owner = "other", dispatch_id = 7, claims = { "src/**" } },
+        { owner = "impl", dispatch_id = 9, claims = { "src/**" } },
+        { owner = "impl", claims = { "docs/**" } }, -- untagged legacy row
+    }
+    local skip = function(row)
+        return row.owner == "impl" and row.dispatch_id == 7
+    end
+    local conflicts = Dispatch.find_claim_conflicts(active, { "src/x.lua" }, skip)
+    lu.assertEquals(#conflicts, 2, "the skipped impl/7 row dropped, the rest survive")
+    local impl_named = 0
+    for _, c in ipairs(conflicts) do
+        if string.find(c, "already claimed by impl", 1, true) then
+            impl_named = impl_named + 1
+        end
+    end
+    lu.assertEquals(impl_named, 1, "the same-owner rows were dropped by the predicate, not by dedup")
+end
+
+-- The skip parameter is optional: a nil skip must behave exactly like the
+-- two-argument call.
+function TestDispatch:test_find_claim_conflicts_nil_skip_is_backward_compatible()
+    local active = {
+        { owner = "test-engineer", claims = { "spec/**" } },
+        { owner = "other", claims = { "README.md" } },
+    }
+    local claims = { "spec/new_test.lua", "lua/x.lua" }
+    local two_arg = Dispatch.find_claim_conflicts(active, claims)
+    local nil_skip = Dispatch.find_claim_conflicts(active, claims, nil)
+
+    lu.assertEquals(#nil_skip, #two_arg, "same length as the two-argument call")
+    for i, c in ipairs(two_arg) do
+        lu.assertEquals(nil_skip[i], c, "element " .. i .. " matches")
+    end
+end
 -- Regression: the active-claims registry drops rows by identity, not by
 -- owner name. Two fan-out targets sharing one specialist name used to be
 -- able to drop each other's still-active claims when one of them hit an

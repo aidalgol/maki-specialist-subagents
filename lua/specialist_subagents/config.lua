@@ -40,10 +40,6 @@ local M = {
     -- Task summaries have a separate fixed 2000-character cap.
     consult_summary_cap = 4000,
 
-    -- Bound persisted review history per project so the ledger cannot grow
-    -- without limit. Least-recently-used entries are evicted first.
-    ledger_cap = 500,
-
     -- Reset a review loop's iteration count after this many seconds of
     -- inactivity, so old bookkeeping does not block later work indefinitely.
     iteration_ttl = 3600,

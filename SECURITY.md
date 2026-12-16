@@ -57,9 +57,8 @@ input as a source of authority:
 
 The logical trust boundaries are interfaces between trust domains:
 
-1. **Calling model to plugin.** `delegate` and `specialist_reviews` arguments
-   enter the plugin here. The plugin validates security-sensitive values
-   before using its privileges.
+1. **Calling model to plugin.** `delegate` arguments enter the plugin here.
+   The plugin validates security-sensitive values before using its privileges.
 2. **Specialist sub-session to plugin and parent session.** Report text enters
    orchestration and review state here. Only the review verdict has a strict
    machine-readable contract; other prose remains untrusted data.
@@ -99,12 +98,12 @@ pricing.
 | Grant | Direct plugin use | Reachability or hand-over |
 | ----- | ----------------- | ------------------------- |
 | `agent` | Delegation and specialist session creation. | All dispatch kinds open specialist sessions. |
-| `fs_read` | Configuration discovery, instruction and skill loading, review inputs, and ledger reads. | Specialist read tools. |
-| `fs_write` | Ledger persistence under the state directory. | Filesystem-write capability for specialist sessions. |
-| `run` | The plugin's internal git channel through `maki.fn.jobstart`. | Command capability for specialist sessions and relayed calls. |
+| `fs_read` | Configuration discovery, instruction and skill loading, and review inputs. | Specialist read tools. |
+| `fs_write` | None. The plugin performs no direct writes. | Filesystem-write capability for specialist sessions and relayed permission prompts. |
+| `run` | The plugin's internal git channel (`status`, `diff`, `rev-parse`) through `maki.fn.jobstart`. | Command capability for specialist sessions and relayed calls. |
 | `net` | None. The plugin makes no network calls. | Native `webfetch` and `websearch` tools and their relayed prompts. |
 | `session_read`, `session_write` | Permission relay attribution, session notification, and compaction integration. | The relay sees each prompted specialist call, and the compaction slot reads dispatch state. |
-| `env` | No environment-variable reads. `maki.env` and `maki.uv.os_homedir` supply host directory paths only. | MCP hand-over pricing. |
+| `env` | No environment-variable reads. `maki.env.config_dir` and `maki.uv.os_homedir` supply host directory paths only. | MCP hand-over pricing. |
 | `session_settings` | None. The plugin makes no session-settings calls. | MCP hand-over pricing. |
 
 Every gated call needs a grant, and every grant needs a justification.
@@ -129,9 +128,9 @@ The plugin uses two execution paths.
 
 **Plugin-internal execution.** `git.lua` is the only module that starts
 processes. It calls `maki.fn.jobstart` with fixed argv arrays, allows only the
-`status`, `diff`, `rev-parse`, and `hash-object` git subcommands, places `--`
-before derived paths, and rejects leading-dash path arguments. It never builds
-a shell command string.
+`status`, `diff`, and `rev-parse` git subcommands, places `--` before derived
+paths, and rejects leading-dash path arguments. It never builds a shell
+command string.
 
 **Specialist execution.** Specialists run commands through Maki's native
 `bash` tool. Maki permission rules and the permission relay govern those
@@ -140,15 +139,11 @@ commands.
 
 ### Filesystem writes
 
-The plugin uses two write paths.
-
-**Plugin writes.** The plugin's own writes go through `ledger.lua` and are
-confined to `state_dir()/specialists/**`. The ledger validates the state
-subtree and uses `maki.fs.atomic_write`.
-
-**Specialist writes.** Specialist writes are ordinary Maki-mediated tool
-calls, not writes through the ledger. The ledger choke point does not confine
-specialist writes.
+The plugin performs no direct filesystem writes. Specialist writes are
+ordinary Maki-mediated tool calls governed by Maki permissions and the
+permission relay; the plugin does not issue them. The `fs_write` grant exists
+for reachability and hand-over pricing of specialist sessions and relayed
+prompts, not for a plugin write path.
 
 ### Model-controlled paths and globs
 
@@ -184,7 +179,7 @@ The controls that preserve orchestration authority are:
   permissions, not plugin command vetting.
 - Dispatch handlers close sessions and release bookkeeping on success, error,
   and cancellation. This includes the session, relay attribution, concurrency
-  slot, claim rows, and in-flight ledger keys.
+  slot, claim rows, and running-dispatch registry entries.
 
 ## Permission relay
 
@@ -215,15 +210,14 @@ persisted.
 See [`README.md`](./README.md#permissions-guidance) for keys, timeout details,
 and project permission-rule examples.
 
-## Review reports and ledger integrity
+## Review reports and coverage
 
 Review report text is untrusted model output. The review contract is narrow:
 
 - The parser tolerates documented formatting variants but canonicalizes only
   known verdicts to `approve`, `approve-with-suggestions`, or
   `request-changes`. All three canonical verdicts count as parsed review
-  coverage; a missing or unknown verdict counts as nothing and is a cache
-  miss.
+  coverage; a missing or unknown verdict counts as nothing.
 - Parsed finding severity (`blocking`, `high`, `medium`, `low`, `nit`) and
   finding IDs are canonicalized display metadata. Unknown labels and malformed
   prefixes do not become severity metadata, and severity remains untrusted
@@ -234,19 +228,16 @@ Review report text is untrusted model output. The review contract is narrow:
   unresolved.
 - Findings, summaries, and raw report prose remain untrusted model-written
   data. The parser does not sanitize them.
-- Raw report retention is bounded. The ledger stores only the first 4000
-  characters of each raw report, and entries are subject to `ledger_cap`
-  eviction.
 
-The ledger records review coverage, not correctness:
+The coverage audit reports what the dispatched reviews covered, not
+correctness:
 
-- Fresh coverage requires a recorded verdict, a matching content fingerprint,
-  and matching review-scope context.
-- The ledger is a cache of parsed review results. It is not a correctness
-  proof, a tamper-proof audit log, or a hard block that prevents the main
-  agent from finishing.
-- Corrupt or unreadable cache state is logged and leads to re-review rather
-  than trust in partial data.
+- The audit lists every path in the fan-out's review snapshot with the
+  dispatched reviewers and their parsed verdicts; paths no dispatched review
+  covered are UNCOVERED.
+- Coverage is computed from the current fan-out's results, not from persisted
+  state. It is not a correctness proof, a tamper-proof audit log, or a hard
+  block that prevents the main agent from finishing.
 
 ## Resource and concurrency controls
 
@@ -254,17 +245,15 @@ Dispatch handlers enforce budgets for per-turn delegation count, concurrent
 sessions, review depth, and fix-to-re-review iterations. These budgets are
 resource controls. Not every configured bound is a security boundary.
 
-Other bounds are `review_files_cap`, per-file and total diff caps, the
-200-path scope render limit, `ledger_cap`, and the in-flight join wait bound.
-Claims detect overlapping work and optionally reject it. They do not isolate
-filesystem access.
+Other bounds are `review_files_cap`, per-file and total diff caps, and the
+200-path scope render limit. Claims detect overlapping work and optionally
+reject it. They do not isolate filesystem access.
 
 ## Configuration parameters
 
 Values come from trusted configuration: the defaults in `config.lua`,
 optionally overridden through `require("specialist_subagents").setup(opts)`
-in the user's `init.lua`. They never come from `delegate` or
-`specialist_reviews` input.
+in the user's `init.lua`. They never come from `delegate` input.
 
 `setup` merges only known keys whose types match the defaults. Unknown keys
 and type mismatches silently retain the defaults. An `opts` value that is not
@@ -301,9 +290,8 @@ cannot nest.
 **`iteration_cap`** — number
 
 Bounds fix-and-re-review rounds per implementer, reviewer, and scope. A
-specialist's `max_iterations` overrides it. A completed review increments the
-count, and the next review is refused when the count reaches the cap. Cached
-and joined reviews do not increment the count.
+specialist's `max_iterations` overrides it. Every completed review increments
+the count, and the next review is refused when the count reaches the cap.
 
 **`iteration_ttl`** — number
 
@@ -328,14 +316,8 @@ the union, truncates it to the cap, and reports how many files were omitted.
 Truncation happens after expansion and before content reads. The default is high
 enough for whole-tree scopes in typical projects; larger scopes truncate with a
 warning. The cap also bounds the one-row-per-file coverage table. Changed-basis
-scopes do not use this cap. Diff caps, the 200-path scope render limit,
-raw-report retention, and `ledger_cap` are separate bounds.
-
-**`ledger_cap`** — number
-
-A per-project entry count, not a byte limit. Lookup and insertion maintain LRU
-order, and recording beyond the cap evicts the oldest entries. Eviction causes
-re-review rather than loss of source data.
+scopes do not use this cap. Diff caps and the 200-path scope render limit are
+separate bounds.
 
 ### Output and session behaviour
 
@@ -343,7 +325,7 @@ re-review rather than loss of source data.
 
 Character cap on the consult answer rendered as the aggregate report's summary.
 Task summaries have a separate fixed 2000-character cap. Neither affects review
-verdict parsing or ledger state.
+verdict parsing or coverage auditing.
 
 **`permission_relay`** — boolean
 

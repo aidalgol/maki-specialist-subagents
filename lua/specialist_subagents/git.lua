@@ -2,75 +2,18 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- Git plumbing for review fingerprints, plus the content hash used outside
--- git repos. All process execution goes through maki.fn.jobstart with fixed
--- argv arrays (never shell strings) and a git subcommand allowlist; derived
--- paths are always passed after `--` and rejected when they start with a dash
--- or contain `..` segments. This channel runs unprompted on the plugin's own
--- `run` grant, so it stays git-only, permanently.
+-- Git plumbing for review snapshots. All process execution goes through
+-- maki.fn.jobstart with fixed argv arrays (never shell strings) and a git
+-- subcommand allowlist; derived paths are always passed after `--` and
+-- rejected when they start with a dash or contain `..` segments. This channel
+-- runs unprompted on the plugin's own `run` grant, so it stays git-only,
+-- permanently.
 
 local M = {}
 
 -- ---------------------------------------------------------------------------
 -- Pure helpers (unit-tested without maki)
 -- ---------------------------------------------------------------------------
-
-local band, bxor, rshift
-if bit32 then
-    band, bxor, rshift = bit32.band, bit32.bxor, bit32.rshift
-else
-    -- pure-Lua 32-bit fallback so the hashing core runs on any Lua (the luau
-    -- host ships bit32; this keeps the module testable and portable)
-    local MASK = 0xFFFFFFFF
-    function band(a, b)
-        local r, bit = 0, 1
-        for _ = 1, 32 do
-            if a % 2 == 1 and b % 2 == 1 then
-                r = r + bit
-            end
-            a = math.floor(a / 2)
-            b = math.floor(b / 2)
-            bit = bit * 2
-        end
-        return r % (MASK + 1)
-    end
-    function bxor(a, b)
-        local r, bit = 0, 1
-        for _ = 1, 32 do
-            if (a % 2) ~= (b % 2) then
-                r = r + bit
-            end
-            a = math.floor(a / 2)
-            b = math.floor(b / 2)
-            bit = bit * 2
-        end
-        return r
-    end
-    function rshift(a, n)
-        return math.floor(a / (2 ^ n)) % (MASK + 1)
-    end
-end
-
--- One 32-bit FNV-1a lane over `data`, seeded with `basis`.
-local function fnv1a_32(data, basis)
-    local h = basis
-    for i = 1, #data do
-        h = bxor(h, data:byte(i))
-        h = band(h * 16777619, 0xFFFFFFFF)
-    end
-    return h
-end
-
--- 64-bit FNV-1a via two 32-bit lanes with different bases; Luau numbers are
--- doubles, so the lanes stay separate and render as 16 hex digits.
-function M.fnv1a(data)
-    if not bxor then
-        error("bit32 library is required for hashing", 2)
-    end
-    local hi = fnv1a_32(data, 2166136261)
-    local lo = fnv1a_32(data, 3184587111)
-    return string.format("%08x%08x", hi, lo)
-end
 
 -- Parse `git status --porcelain -z --untracked-files=all` output. Returns
 -- entries { path, untracked } sorted by path (both sides of renames included).
@@ -131,11 +74,6 @@ function M.validate_relpath(raw)
         return nil, "path is empty after normalization: " .. raw
     end
     return rel, nil
-end
-
--- Fingerprint = hash(base commit ++ path ++ diff-or-content hash).
-function M.compose_fingerprint(base_oid, relpath, payload_hash)
-    return M.fnv1a((base_oid or "no-head") .. "\0" .. relpath .. "\0" .. payload_hash)
 end
 
 -- Glob matching for scope filters, claims, and review.files hints.
@@ -225,7 +163,6 @@ local GIT_SUBCOMMANDS = {
     status = true,
     diff = true,
     ["rev-parse"] = true,
-    ["hash-object"] = true,
 }
 
 local function require_maki()
@@ -301,8 +238,7 @@ end
 
 -- The `git diff HEAD -- <relpath>` text for one file. Returns
 -- (diff, nil), or (nil, error) when the path is rejected or the diff
--- call fails: a fingerprint must never be computed from a diff that was
--- not actually read.
+-- call fails.
 function M.file_diff(cwd, relpath)
     local rel, err = M.validate_relpath(relpath)
     if not rel then
@@ -311,70 +247,16 @@ function M.file_diff(cwd, relpath)
     return M.run_git(cwd, { "diff", "HEAD", "--", rel })
 end
 
--- Content identity for one file: `git hash-object` when git is
--- available, else FNV-1a over the file text; the string "unreadable"
--- when the file can be neither hashed nor read.
-function M.content_hash(cwd, abspath)
-    if maki.fn.executable("git") then
-        local out, err = M.run_git(cwd, { "hash-object", "--", abspath })
-        if out then
-            return (out:gsub("%s+$", ""))
-        end
-    end
-    local text, rerr = maki.fs.read(abspath)
-    if not text then
-        pcall(function()
-            maki.log.warn("specialist-subagents: content hash read failed: " .. tostring(rerr))
-        end)
-        return "unreadable"
-    end
-    return M.fnv1a(text)
-end
-
--- Fingerprint one changed file. `untracked` files and files in non-git dirs
--- hash content; tracked files hash their diff against HEAD. A tracked file
--- whose diff cannot be read falls back to content hashing rather than
--- dropping out of the review scope: a dropped changed file would silently
--- vanish from the coverage audit's UNCOVERED list.
-function M.fingerprint_file(cwd, relpath, base_oid, untracked)
-    local abs, err, rel = M.sanitize_path(cwd, relpath)
-    if not abs then
-        return nil, err
-    end
-    rel = rel or relpath
-    local payload
-    if base_oid and not untracked then
-        local diff, derr = M.file_diff(cwd, rel)
-        if diff then
-            payload = M.fnv1a(diff)
-        else
-            pcall(function()
-                maki.log.warn(
-                    "specialist-subagents: diff unavailable for "
-                        .. tostring(rel)
-                        .. " ("
-                        .. tostring(derr)
-                        .. "); hashing content instead"
-                )
-            end)
-            payload = M.content_hash(cwd, abs)
-        end
-    else
-        payload = M.content_hash(cwd, abs)
-    end
-    return M.compose_fingerprint(base_oid, rel, payload), nil, rel
-end
-
--- Full snapshot for a review scope: per-file fingerprints for the changed
--- files selected by `files` (nil selects every changed file). Returns
--- { base_oid, files = { { path, fingerprint, untracked } }, git = bool }.
-function M.changed_snapshot(cwd, files)
+-- Full snapshot for a review scope: the changed files in `cwd`, or every
+-- globbed file in a non-git directory. Returns
+-- { base_oid, files = { { path, untracked } }, git = bool }.
+function M.changed_snapshot(cwd)
     local snap = { base_oid = nil, files = {}, git = false }
     local is_git, repo_err = M.is_git_repo(cwd)
     snap.git = is_git == true
     if not is_git and repo_err and not tostring(repo_err):find("not a git repository", 1, true) then
         -- a repo check that fails for a reason other than the plain
-        -- not-a-repo case degrades the whole snapshot to content hashing;
+        -- not-a-repo case degrades the whole snapshot to a directory glob;
         -- record why instead of degrading silently
         pcall(function()
             maki.log.warn("specialist-subagents: git repo check failed: " .. tostring(repo_err))
@@ -385,7 +267,9 @@ function M.changed_snapshot(cwd, files)
         if not oid then
             pcall(function()
                 maki.log.warn(
-                    "specialist-subagents: HEAD unavailable (" .. tostring(oerr) .. "); fingerprints use no base commit"
+                    "specialist-subagents: HEAD unavailable ("
+                        .. tostring(oerr)
+                        .. "); diff selection uses no base commit"
                 )
             end)
         end
@@ -399,7 +283,7 @@ function M.changed_snapshot(cwd, files)
                 maki.log.warn(
                     "specialist-subagents: git status failed ("
                         .. tostring(cerr)
-                        .. "); falling back to content hashing"
+                        .. "); falling back to a directory glob"
                 )
             end)
             snap.git = false
@@ -407,50 +291,23 @@ function M.changed_snapshot(cwd, files)
             changed = ch
         end
     end
-    local selected_set = nil
-    if files and #files > 0 then
-        selected_set = {}
-        for _, raw in ipairs(files) do
-            local abs, aerr = M.sanitize_path(cwd, raw)
-            if abs then
-                selected_set[abs] = true
-            else
-                -- a rejected scope path silently dropping out of the
-                -- review set would hide a traversal attempt
-                pcall(function()
-                    maki.log.warn("specialist-subagents: scope path rejected: " .. tostring(aerr))
-                end)
-            end
-        end
-    end
     local candidates = changed
     if not candidates then
-        -- non-git dir or explicit file list: hash the listed (or globbed) content
-        if selected_set then
-            candidates = {}
-            for abs in pairs(selected_set) do
-                candidates[#candidates + 1] = abs
-            end
-            table.sort(candidates, function(a, b)
-                return a < b
-            end)
-        else
-            local ok_glob, globbed, gerr = pcall(maki.fs.glob, "**/*", { path = cwd, gitignore = true, limit = 2000 })
-            local err_text = ok_glob and gerr or globbed
-            if not ok_glob then
-                globbed = nil
-            end
-            if not globbed then
-                pcall(function()
-                    maki.log.warn("specialist-subagents: file glob failed: " .. tostring(err_text))
-                end)
-                globbed = {}
-            end
-            candidates = globbed
-            table.sort(candidates, function(a, b)
-                return a < b
-            end)
+        local ok_glob, globbed, gerr = pcall(maki.fs.glob, "**/*", { path = cwd, gitignore = true, limit = 2000 })
+        local err_text = ok_glob and gerr or globbed
+        if not ok_glob then
+            globbed = nil
         end
+        if not globbed then
+            pcall(function()
+                maki.log.warn("specialist-subagents: file glob failed: " .. tostring(err_text))
+            end)
+            globbed = {}
+        end
+        candidates = globbed
+        table.sort(candidates, function(a, b)
+            return a < b
+        end)
     end
     for _, entry in ipairs(candidates) do
         local path, untracked
@@ -459,22 +316,15 @@ function M.changed_snapshot(cwd, files)
         else
             path, untracked = entry, true
         end
-        local abs = path
-        if not abs:find("^/") then
-            local ok_abs, joined = pcall(function()
-                return maki.fs.normalize(maki.fs.joinpath(cwd, path))
+        local abs, aerr, rel = M.sanitize_path(cwd, path)
+        if not abs then
+            -- a rejected path silently dropping out of the review set would
+            -- hide a traversal attempt
+            pcall(function()
+                maki.log.warn("specialist-subagents: snapshot path rejected: " .. tostring(aerr))
             end)
-            abs = ok_abs and type(joined) == "string" and joined or path
-        end
-        if not selected_set or selected_set[abs] then
-            local fp, ferr, rel = M.fingerprint_file(cwd, path, snap.base_oid, untracked and true or false)
-            if fp then
-                snap.files[#snap.files + 1] = { path = rel or path, fingerprint = fp, untracked = untracked }
-            elseif ferr then
-                pcall(function()
-                    maki.log.warn("specialist-subagents: fingerprint failed for " .. tostring(path) .. ": " .. ferr)
-                end)
-            end
+        else
+            snap.files[#snap.files + 1] = { path = rel or path, untracked = untracked }
         end
     end
     return snap

@@ -26,7 +26,6 @@ if not ok_compat or type(Compat) ~= "table" then
 end
 
 local Spec = Compat.require("specialist_subagents.spec", "./spec")
-local Ledger = Compat.require("specialist_subagents.ledger", "./ledger")
 
 local CATALOG_TTL = 5 -- seconds
 
@@ -54,6 +53,16 @@ local function try_require(module_name)
         return nil, "not_found"
     end
     return nil, msg
+end
+
+-- Classify a host error text as "plain missing file" versus a real
+-- failure. The host renders ENOENT as "No such file or directory"
+-- (capitalised), so match case-insensitively; anything else is a real error
+-- and must not be mistaken for a missing file. Used by the registry
+-- scan-failure branch's missing-dir check.
+function M.read_error_is_missing(msg)
+    local lowered = tostring(msg):lower()
+    return lowered:find("not found", 1, true) ~= nil or lowered:find("no such", 1, true) ~= nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -152,10 +161,10 @@ function M.discover(cwd)
             files, gerr = nil, files
         end
         if not files then
-            -- A missing directory is a normal, empty root, so the ledger
-            -- module's shared, case-insensitive classifier decides instead
-            -- of matching the host's error text inline.
-            if gerr and Ledger.read_error_is_missing(gerr) then
+            -- A missing directory is a normal, empty root, so the shared,
+            -- case-insensitive classifier decides instead of matching the
+            -- host's error text inline.
+            if gerr and M.read_error_is_missing(gerr) then
                 return
             end
             if M.is_host_yield_error(gerr) then

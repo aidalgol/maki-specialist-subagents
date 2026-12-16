@@ -8,10 +8,9 @@
 -- Parsing is lenient on formatting (markdown bold, whitespace, case) and
 -- strict on tokens: all three canonical verdicts (`approve`,
 -- `approve-with-suggestions`, `request-changes`) count as parsed review
--- coverage; a missing or unknown verdict counts as nothing and is a cache
--- miss. Only `approve` and `approve-with-suggestions` satisfy the completion
--- gate (once coverage is complete); `request-changes` leaves blocking
--- findings unresolved.
+-- coverage; a missing or unknown verdict counts as nothing. Only `approve`
+-- and `approve-with-suggestions` satisfy the completion gate (once coverage
+-- is complete); `request-changes` leaves blocking findings unresolved.
 
 local M = {}
 
@@ -27,28 +26,6 @@ local KNOWN_VERDICTS = {
     ["changes-requested"] = "request-changes",
     ["changes requested"] = "request-changes",
 }
-
--- Canonical verdict precedence when combining per-file verdicts; higher
--- wins. Only these three tokens count as parsed review coverage.
-local VERDICT_PRECEDENCE = {
-    approve = 0,
-    ["approve-with-suggestions"] = 1,
-    ["request-changes"] = 2,
-}
-
--- Precedence rank of a canonical verdict, or nil for unknown or non-string
--- values.
-function M.verdict_precedence(value)
-    if type(value) ~= "string" then
-        return nil
-    end
-    return VERDICT_PRECEDENCE[value]
-end
-
--- True only for the three canonical string tokens.
-function M.is_known_verdict(value)
-    return M.verdict_precedence(value) ~= nil
-end
 
 -- Multi-word aliases, longest first, so trailing prose after an alias never
 -- collapses a longer verdict to a shorter prefix (for example,
@@ -454,34 +431,15 @@ function M.fmt_chain(chain)
     return table.concat(names, " -> ")
 end
 
--- Cached/joined/forced annotation for a target header; "" when none apply.
-local function target_flags(r)
-    local flags = {}
-    if r.cached then
-        flags[#flags + 1] = "CACHED REVIEW"
-    end
-    if r.joined then
-        flags[#flags + 1] = "JOINED IN-FLIGHT SESSION"
-    end
-    if r.forced then
-        flags[#flags + 1] = "FORCED RE-RUN"
-    end
-    if #flags == 0 then
-        return ""
-    end
-    return " [" .. table.concat(flags, ", ") .. "]"
-end
-
--- First line of one target's section:
--- "== name (kind) -- state [flags]", the state being the verdict for a
--- finished review.
+-- First line of one target's section: "== name (kind) -- state", the state
+-- being the verdict for a finished review.
 local function target_header(r)
     local head = string.format("== %s (%s)", r.specialist, r.kind or "?")
     local state = r.status
     if r.status == "done" and r.kind == "review" then
         state = r.verdict or "unparsed verdict"
     end
-    return string.format("%s -- %s%s", head, state, target_flags(r))
+    return string.format("%s -- %s", head, state)
 end
 
 -- Bound on how many scope file paths render into reviewer-facing text
@@ -602,16 +560,13 @@ end
 
 -- Aggregated report over a fan-out. `results` is the ordered per-target list.
 function M.format_aggregate(results)
-    local ok_count, fail_count, cached_count = 0, 0, 0
+    local ok_count, fail_count = 0, 0
     local tot_in, tot_out, tot_ms = 0, 0, 0
     local warnings = {}
     local seen_warnings = {}
     for _, r in ipairs(results) do
         if r.status == "done" then
             ok_count = ok_count + 1
-            if r.cached or r.joined then
-                cached_count = cached_count + 1
-            end
             if r.tokens then
                 tot_in = tot_in + (r.tokens.input or 0)
                 tot_out = tot_out + (r.tokens.output or 0)
@@ -633,9 +588,6 @@ function M.format_aggregate(results)
         ok_count,
         fail_count
     )
-    if cached_count > 0 then
-        head = head .. string.format(", %d served from cache/join", cached_count)
-    end
     local tot = fmt_tokens({ tokens = { input = tot_in, output = tot_out } })
     if tot then
         head = head .. " | total " .. tot .. ", " .. fmt_duration(tot_ms)
@@ -659,9 +611,9 @@ end
 
 -- Review coverage audit: computed coverage table plus UNCOVERED list.
 -- `coverage` is an ordered list of rows. A row either carries `reviewers`
--- (the per-path list of { specialist, verdict, cached } entries collected by
--- the coverage audit, newest first) or the legacy singular fields
--- { path, specialist, verdict, cached }.
+-- (the per-path list of { specialist, verdict } entries collected by the
+-- coverage audit, newest first) or the legacy singular fields
+-- { path, specialist, verdict }.
 -- `uncovered` is a list of { path, suggestion }.
 function M.format_coverage(coverage, uncovered)
     local out = {}
@@ -672,21 +624,13 @@ function M.format_coverage(coverage, uncovered)
             if c.reviewers then
                 for _, e in ipairs(c.reviewers) do
                     specialists[#specialists + 1] = e.specialist or "-"
-                    local v = e.verdict or "unparsed"
-                    if e.cached then
-                        v = v .. " (CACHED)"
-                    end
-                    verdicts[#verdicts + 1] = v
+                    verdicts[#verdicts + 1] = e.verdict or "unparsed"
                 end
             else
                 specialists[1] = c.specialist or "-"
                 -- no reviewer for this path at all, not a review that failed to
-                -- parse: match reviews_lookup's wording
-                local v = c.verdict or "UNREVIEWED"
-                if c.cached then
-                    v = v .. " (CACHED)"
-                end
-                verdicts[1] = v
+                -- parse
+                verdicts[1] = c.verdict or "UNREVIEWED"
             end
             out[#out + 1] =
                 string.format(" %-46s %-24s %s", c.path, table.concat(specialists, ", "), table.concat(verdicts, ", "))
@@ -719,8 +663,7 @@ function M.format_receipt(dispatch_id, targets, refused)
             #targets,
             table.concat(names, ", ")
         ),
-        "Results arrive as a message when the dispatch completes; do not re-dispatch "
-            .. "(the review ledger dedups and joins identical reviews anyway).",
+        "Results arrive as a message when the dispatch completes; do not re-dispatch.",
         'delegate { action = "status", dispatch = "'
             .. dispatch_id
             .. '" } checks progress; '

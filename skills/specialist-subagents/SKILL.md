@@ -18,8 +18,8 @@ SPDX-License-Identifier: MIT
 # Authoring specialist subagents
 
 This skill is for the maki-specialist-subagents plugin, which provides the
-`delegate` and `specialist_reviews` tools. It teaches you how to define new
-specialists, and how the harness invokes them.
+`delegate` tool. It teaches you how to define new specialists, and how the
+harness invokes them.
 
 ## What specialists are
 
@@ -163,10 +163,10 @@ Problems surface at three different times, and knowing which one applies
 saves debugging time:
 
 1. **Validation error (fatal).** A definition that fails schema validation
-   prevents the plugin from loading everywhere: `delegate` and
-   `specialist_reviews` do not register, and Maki logs an error naming each
-   broken file and reason. Because global definitions are always read, one
-   broken _global_ definition disables the plugin in _every_ project.
+   prevents the plugin from loading everywhere: `delegate` does not register,
+   and Maki logs an error naming each broken file and reason. Because global
+   definitions are always read, one broken _global_ definition disables the
+   plugin in _every_ project.
 2. **Discovery warnings (non-fatal).** Duplicate names, unknown keys, and
    ignored fields. These appear under "Discovery warnings" in the
    `/specialists` command output and in the delegation guidance shown to the
@@ -223,11 +223,10 @@ can live within:
   independent specialists apply.
 - **Kinds.** `kind = "review"` runs an implementation specialist in review
   mode; `kind = "task"` delegates implementation work; `kind = "consult"`
-  asks for judgement, with no review contract and nothing recorded in the
-  ledger.
+  asks for judgement, with no review contract and nothing recorded.
 - **Review scopes.** `scope.basis` is `changed` (the changed files, the
   default), `plan` (the plan file), or `files` (explicit paths or globs,
-  capped at 50 files per review).
+  capped at 2000 files per review).
 - **Path claims.** Task dispatches can declare the path globs they will
   touch. Overlapping claims from active siblings warn, or are rejected when
   `strict_claims` is on. Overlap within the same dispatch to the same
@@ -255,14 +254,12 @@ can live within:
   The `dispatch` option targets one dispatch id from a background receipt;
   without it, the action applies to every in-flight dispatch opened from
   this session.
-- **Coverage queries.** `specialist_reviews` reports which changed files
-  already have fresh review coverage. Reviews are content-addressed: ledger
-  entries are keyed by the reviewed file's fingerprint and a scope-context
-  hash over the whole reviewed set, so a verdict is reused only when a
-  later dispatch presents the same context: the same files, unchanged. A
-  change to any file in the reviewed set invalidates the other files'
-  verdicts too, because a review is a changeset-level verdict rendered
-  against the whole diff.
+- **Fresh reviews, no cache.** Every review dispatch runs a fresh
+  specialist session; the plugin persists no review results. A repeated
+  review of unchanged files spends another session and is subject to the
+  fix-to-re-review iteration cap. Completion is judged from the report the
+  dispatch returns: its coverage table, `UNCOVERED` lines, and parsed
+  verdicts.
 
 ## Verification checklist
 

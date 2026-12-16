@@ -48,7 +48,6 @@ local NEVER = {
     task = "hands over the whole chat (every permission)",
     question = "interactive; sub sessions have no answerer",
     delegate = "the orchestrator tool; nested delegation uses generated local tools",
-    specialist_reviews = "orchestrator-side ledger query",
     skill = "declares no capability: prices the session at every permission the plugin does not hold",
     todo_write = "declares no capability: prices the session at every permission the plugin does not hold",
     memory = "declares no capability: prices the session at every permission the plugin does not hold",
@@ -295,7 +294,7 @@ function M.preamble(spec, kind, invocation)
             "N1. <finding>",
             "VERDICT: request-changes",
             "",
-            "The tail is parsed by a machine, not read as prose. Write the verdict as the bare token on its own last line: `VERDICT: approve`, `VERDICT: approve-with-suggestions`, or `VERDICT: request-changes` -- no other words, punctuation, or markdown on that line. All three canonical verdicts count as parsed review coverage; a report whose tail does not parse has a missing or unknown verdict that counts as nothing and is a cache miss, so the work gets re-reviewed.",
+            "The tail is parsed by a machine, not read as prose. Write the verdict as the bare token on its own last line: `VERDICT: approve`, `VERDICT: approve-with-suggestions`, or `VERDICT: request-changes` -- no other words, punctuation, or markdown on that line. All three canonical verdicts count as parsed review coverage; a report whose tail does not parse has a missing or unknown verdict that counts as nothing and satisfies no coverage or completion gate.",
             "Keep the tail plain lines only: no markdown headings, no bold, and no prose between groups.",
             "Group findings by severity in this order: BLOCKING, HIGH, MEDIUM, LOW, NIT. Omit an empty group. Number each group independently from 1 with its prefix (B1., B2., H1., M1., L1., N1.).",
             "Severity anchors: blocking means the change must not be accepted until fixed (correctness, security, contract, or failing-check failure); high is a substantial risk or defect short of blocking; medium is a real issue with limited impact; low is a minor improvement; nit is a style, wording, or preference issue.",
@@ -510,7 +509,6 @@ function M.build_local_delegate(ctx, invoker, allowed_targets, run_dispatch)
                         basis = { type = "string", enum = { "changed", "plan", "files" } },
                     },
                 },
-                force_review = { type = "boolean", description = "Re-run a cached review." },
             },
             required = { "brief" },
         }
@@ -524,7 +522,7 @@ function M.build_local_delegate(ctx, invoker, allowed_targets, run_dispatch)
         delegate = {
             description = "Delegate a review of your work to specialist subagents. You may call: "
                 .. table.concat(target_names, ", ")
-                .. ". Every call runs the same harness pipeline as the top-level tool (policy, budgets, ledger, cache).",
+                .. ". Every call runs the same harness pipeline as the top-level tool (policy, budgets, claims).",
             input_schema = schema,
             handler = function(input)
                 -- The schema offers one key per allowed target; translate that keyed
