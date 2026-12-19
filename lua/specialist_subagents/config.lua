@@ -20,12 +20,8 @@ local M = {
     -- so one delegate invocation cannot create unbounded work.
     per_turn_budget = 16,
 
-    -- Bound nested review depth so fix-and-review workflows cannot recurse
-    -- without limit.
-    review_max_depth = 2,
-
-    -- Bound fix-and-review rounds per implementer, reviewer, and scope so a
-    -- disagreement cannot loop forever. A specialist's max_iterations overrides.
+    -- Bound fix-and-review rounds per reviewer and scope so a disagreement
+    -- cannot loop forever. A specialist's max_iterations overrides.
     iteration_cap = 3,
 
     -- Reject task dispatches with overlapping claims instead of warning.

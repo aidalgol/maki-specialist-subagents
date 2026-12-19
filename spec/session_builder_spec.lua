@@ -6,7 +6,8 @@
 -- parse_summary / parse_findings key on these exact markers, and a missing or
 -- unknown verdict counts as nothing and satisfies no coverage or completion
 -- gate. These cases pin the preamble's instruction so the wording cannot drift
--- away from the parser.
+-- away from the parser. The task preamble pins the out-of-scope reporting
+-- rule, which keeps a specialist inside its brief.
 
 local lu = require("luaunit")
 
@@ -14,7 +15,7 @@ local TestSessionBuilder = {}
 local SB = require("specialist_subagents.session_builder")
 
 local function review_preamble()
-    return SB.preamble({ name = "x", type = "review" }, "review", { chain = {}, depth = 0 })
+    return SB.preamble({ name = "x", type = "review" }, "review")
 end
 
 function TestSessionBuilder:test_review_preamble_states_the_machine_readable_tail_the_parser_keys_on()
@@ -69,127 +70,39 @@ function TestSessionBuilder:test_review_preamble_states_ranked_groups_ids_anchor
 end
 
 function TestSessionBuilder:test_task_preamble_carries_no_verdict_instruction()
-    local p = SB.preamble({ name = "x", type = "implementation" }, "task", { chain = {}, depth = 0 })
+    local p = SB.preamble({ name = "x", type = "implementation" }, "task")
     lu.assertEquals(p:find("VERDICT", 1, true), nil)
     lu.assertEquals(p:find("FINDINGS:", 1, true), nil)
     lu.assertEquals(p:upper():find("FINDINGS", 1, true), nil)
     lu.assertEquals(p:find("BLOCKING:", 1, true), nil)
+end
+
+-- Task invocations get the structured summary instruction and the out-of-scope
+-- reporting rule: work outside the brief is reported for the orchestrator to
+-- dispatch, never attempted.
+function TestSessionBuilder:test_task_preamble_states_the_out_of_scope_reporting_rule()
+    local p = SB.preamble({ name = "x", type = "implementation" }, "task")
+    lu.assertStrContains(p, "This is a task invocation: do the work, not a review of it.")
+    lu.assertStrContains(p, "what changed (files), what you verified, and anything left undone")
+    lu.assertStrContains(p, "Stay inside your brief.")
+    lu.assertStrContains(p, "files you were not asked to touch, or another discipline")
+    lu.assertStrContains(p, "Report in your summary what needs doing, where (files or paths), and why")
+    lu.assertStrContains(p, "The orchestrator dispatches the follow-up.")
 end
 
 function TestSessionBuilder:test_consult_preamble_advisory_framing_no_review_contract()
-    local p = SB.preamble({ name = "x", type = "implementation" }, "consult", { chain = {}, depth = 0 })
+    local p = SB.preamble({ name = "x", type = "implementation" }, "consult")
     lu.assertEquals(p:find("VERDICT", 1, true), nil)
     lu.assertEquals(p:find("FINDINGS:", 1, true), nil)
     lu.assertEquals(p:upper():find("FINDINGS", 1, true), nil)
     lu.assertEquals(p:find("BLOCKING:", 1, true), nil)
+    lu.assertStrContains(p, "This is a consultation: answer the question directly.")
     lu.assertTrue(p:find("consultation", 1, true) ~= nil, "mentions consultation")
     lu.assertTrue(p:find("not reviewing a diff", 1, true) ~= nil, "advisory role stated")
+    lu.assertNotStrContains(p, "Stay inside your brief.", "the task-only rule stays out of consults")
     -- review invocations keep their contract
     lu.assertTrue(review_preamble():find("VERDICT", 1, true) ~= nil)
-end
-
--- The nested delegate tool translates the schema's keyed form
--- ({ ["<target-name>"] = { brief = ... } }) into the scalar form the dispatch
--- pipeline normalizes, and only for targets this invoker is allowed to call;
--- anything else reaches run_dispatch untouched and is refused there.
-function TestSessionBuilder:test_local_delegate_keyed_input_translates_to_scalar_dispatch()
-    local captured
-    local tool = SB.build_local_delegate(
-        nil, -- ctx is unused by the local delegate; the translation is pure
-        { name = "test-engineer", chain = {} },
-        { { name = "scss-reviewer", description = "d" } },
-        function(input, invoker)
-            captured = { input = input, invoker = invoker }
-            return "dispatched"
-        end
-    )
-    local res = tool.delegate.handler({ ["scss-reviewer"] = { brief = "review my work" } })
-    lu.assertEquals(res, "dispatched")
-    lu.assertEquals(captured.input.specialist, "scss-reviewer")
-    lu.assertEquals(captured.input.brief, "review my work")
-    lu.assertEquals(captured.input.targets, nil)
-    lu.assertEquals(captured.invoker.name, "test-engineer")
-end
-
-function TestSessionBuilder:test_local_delegate_keyed_input_for_unallowed_target_passes_through_untouched()
-    local captured
-    local tool = SB.build_local_delegate(
-        nil,
-        { name = "test-engineer", chain = {} },
-        { { name = "scss-reviewer", description = "d" } },
-        function(input)
-            captured = input
-            return "error: refused", true
-        end
-    )
-    local keyed = { ["rogue-specialist"] = { brief = "sneak past the schema" } }
-    local res, err = tool.delegate.handler(keyed)
-    lu.assertEquals(res, nil)
-    lu.assertEquals(err, "error: refused")
-    lu.assertEquals(captured, keyed, "input reaches run_dispatch unchanged")
-    lu.assertEquals(
-        captured.specialist,
-        nil,
-        "a key outside allowed_targets is never translated into a specialist dispatch"
-    )
-    lu.assertEquals(captured.targets, nil)
-end
-
--- Regression (maki >= 0.7.0 local-tool contract): the nested delegate
--- handler must return (text) on success and (nil, err_text) on refusal.
--- It previously forwarded run_dispatch's (error_text, true) pair -- for a
--- local-tool handler that reads as a success carrying the refusal text
--- as the tool's report.
-function TestSessionBuilder:test_local_delegate_error_path_returns_nil_plus_error_string()
-    local tool = SB.build_local_delegate(
-        nil,
-        { name = "test-engineer", chain = {} },
-        { { name = "scss-reviewer", description = "d" } },
-        function()
-            return "error: policy refused this dispatch", true
-        end
-    )
-    local res, err = tool.delegate.handler({ specialist = "scss-reviewer", brief = "b" })
-    lu.assertEquals(res, nil, "refusal returns nil first")
-    lu.assertEquals(err, "error: policy refused this dispatch")
-end
-
-function TestSessionBuilder:test_local_delegate_success_path_returns_text_and_nil()
-    local tool = SB.build_local_delegate(
-        nil,
-        { name = "test-engineer", chain = {} },
-        { { name = "scss-reviewer", description = "d" } },
-        function()
-            return "report text"
-        end
-    )
-    local res, err = tool.delegate.handler({ specialist = "scss-reviewer", brief = "b" })
-    lu.assertEquals(res, "report text")
-    lu.assertEquals(err, nil)
-end
-
--- The nested delegate tool advertises the harness pipeline it actually runs
--- (policy, budgets, claims) and offers no removed force_review field on any
--- target.
-function TestSessionBuilder:test_local_delegate_description_and_schema_omit_force_review()
-    local tool = SB.build_local_delegate(
-        nil,
-        { name = "test-engineer", chain = {} },
-        { { name = "scss-reviewer", description = "d" } },
-        function()
-            return "ok"
-        end
-    )
-    lu.assertStrContains(tool.delegate.description, "(policy, budgets, claims)")
-    lu.assertStrContains(tool.delegate.description, "scss-reviewer (review)")
-    lu.assertNotStrContains(tool.delegate.description, "cache")
-    local schema = tool.delegate.input_schema
-    lu.assertNil(schema.properties.force_review, "force_review is not a top-level input")
-    local target = schema.properties["scss-reviewer"]
-    lu.assertNil(target.properties.force_review, "force_review is not a per-target field")
-    for _, name in ipairs(target.required) do
-        lu.assertNotEquals(name, "force_review")
-    end
+    lu.assertNotStrContains(review_preamble(), "Stay inside your brief.", "the task-only rule stays out of reviews")
 end
 
 -- The capability-less-tool fix: select_tool_defs, parse_capability_less, and
@@ -258,6 +171,29 @@ function TestSessionBuilder:test_select_tool_defs_clamps_unknown_names()
     lu.assertEquals(names(got), { "read" }, "unknown names are clamped out")
 end
 
+-- Refinement only narrows: tools.only cannot re-admit a tool excluded from
+-- every specialist session. A specialist must never hold the delegate tool.
+function TestSessionBuilder:test_select_tool_defs_only_cannot_readmit_a_never_tool()
+    local got = SB.select_tool_defs(FAKE_DEFS, { tools = { only = { "delegate" } } }, "task")
+    lu.assertEquals(names(got), {}, "tools.only does not re-admit delegate")
+end
+
+-- Refinement only narrows: the review and consult kind envelopes hold after
+-- tools.only, so a tool outside the envelope is dropped even when the defs
+-- on offer include it.
+function TestSessionBuilder:test_select_tool_defs_only_cannot_escape_the_review_envelope()
+    local defs = { { name = "read" }, { name = "write" } }
+    lu.assertEquals(
+        names(SB.select_tool_defs(defs, { tools = { only = { "read", "write" } } }, "task")),
+        { "read", "write" },
+        "precondition: write is not a NEVER tool"
+    )
+    for _, kind in ipairs({ "review", "consult" }) do
+        local got = SB.select_tool_defs(defs, { tools = { only = { "read", "write" } } }, kind)
+        lu.assertEquals(names(got), { "read" }, "kind = " .. kind .. " keeps the envelope after refinement")
+    end
+end
+
 function TestSessionBuilder:test_parse_capability_less_extracts_name_from_host_error()
     lu.assertEquals(SB.parse_capability_less(CAPABILITY_LESS), "skill")
     lu.assertEquals(
@@ -310,20 +246,12 @@ end
 -- passed; both are privilege boundaries, never defaults.
 function TestSessionBuilder:test_session_opts_composes_name_colon_kind_and_carries_common_fields()
     local defs = { { name = "read" } }
-    local local_tools = { { delegate = {} } }
     local model_spec = { model = "some-model" }
-    local args = SB.session_opts(
-        { name = "scss-reviewer", thinking = "high" },
-        "review",
-        model_spec,
-        "the system prompt",
-        defs,
-        local_tools
-    )
+    local args =
+        SB.session_opts({ name = "scss-reviewer", thinking = "high" }, "review", model_spec, "the system prompt", defs)
     lu.assertEquals(args, {
         system = "the system prompt",
         tools = defs,
-        local_tools = local_tools,
         name = "scss-reviewer:review",
         audience = "general_sub",
         mcp = false,
@@ -334,7 +262,7 @@ end
 
 function TestSessionBuilder:test_session_opts_mcp_granted_only_when_exactly_true()
     local function mcp_of(mcp)
-        return SB.session_opts({ name = "s", mcp = mcp }, "task", nil, "p", {}, nil).mcp
+        return SB.session_opts({ name = "s", mcp = mcp }, "task", nil, "p", {}).mcp
     end
     lu.assertEquals(mcp_of(true), true)
     -- negative case: MCP servers are not exposed to a specialist whose spec
@@ -346,7 +274,7 @@ end
 
 function TestSessionBuilder:test_session_opts_thinking_passes_through_untouched()
     local function thinking_of(thinking)
-        return SB.session_opts({ name = "s", thinking = thinking }, "task", nil, "p", {}, nil).thinking
+        return SB.session_opts({ name = "s", thinking = thinking }, "task", nil, "p", {}).thinking
     end
     lu.assertEquals(thinking_of(nil), nil, "an unclamped spec stays unclamped")
     lu.assertEquals(thinking_of("high"), "high")
@@ -354,7 +282,7 @@ function TestSessionBuilder:test_session_opts_thinking_passes_through_untouched(
 end
 
 function TestSessionBuilder:test_session_opts_bg_session_pins_the_session_to_the_task()
-    local args = SB.session_opts({ name = "s" }, "task", nil, "p", {}, nil, "sess-7f")
+    local args = SB.session_opts({ name = "s" }, "task", nil, "p", {}, "sess-7f")
     lu.assertEquals(args.session, "sess-7f")
     lu.assertEquals(args.scope, "task")
 end
@@ -362,7 +290,7 @@ end
 function TestSessionBuilder:test_session_opts_without_a_bg_session_carries_no_session_or_scope()
     for _, case in ipairs({ { nil, "nil bg_session" }, { "", "empty bg_session" }, { 42, "non-string bg_session" } }) do
         local bg, label = case[1], case[2]
-        local args = SB.session_opts({ name = "s" }, "task", nil, "p", {}, nil, bg)
+        local args = SB.session_opts({ name = "s" }, "task", nil, "p", {}, bg)
         lu.assertEquals(args.session, nil, label .. " pins no session")
         lu.assertEquals(args.scope, nil, label .. " pins no scope")
     end

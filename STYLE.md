@@ -255,11 +255,10 @@ host-free surface:
 - `compat.lua` — tolerant module loading: dotted name with a file-relative
   fallback.
 - `config.lua` — defaults and `setup()` merge rules.
-- `dispatch.lua` — input normalization, invoker policy, iteration
+- `dispatch.lua` — input normalization, dispatch policy, iteration
   bookkeeping, claim overlap and registration, running-dispatch bookkeeping,
   scope helpers.
-- `session_builder.lua` — preamble framing, per-type tool-set selection,
-  the local-delegate adapter.
+- `session_builder.lua` — preamble framing, per-type tool-set selection.
 - `ui.lua` — view rendering helpers (win opts).
 
 The suite itself:

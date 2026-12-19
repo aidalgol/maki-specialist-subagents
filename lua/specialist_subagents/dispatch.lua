@@ -2,9 +2,8 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- The delegate pipeline, shared by the orchestrator tool and every nested
--- local delegate tool: resolve -> policy -> budgets -> claims -> snapshot ->
--- spawn -> report.
+-- The delegate pipeline for the orchestrator tool: resolve -> policy ->
+-- budgets -> claims -> snapshot -> spawn -> report.
 --
 -- Single-threaded coroutines keep the bookkeeping race-free; every review
 -- dispatch runs a fresh session.
@@ -55,11 +54,13 @@ local function scope_key(files)
     return table.concat(sorted, "\0")
 end
 
--- Per-(implementer, reviewer, scope) iteration bookkeeping, shared across
--- turns for the plugin's lifetime with TTL expiry: this blocks an infinite
--- fix<->re-review ping-pong.
-local function iteration_key(implementer, reviewer, scope)
-    return table.concat({ implementer or "main", reviewer, scope_key(scope) }, "\0")
+-- Per-(reviewer, scope) iteration bookkeeping, shared across turns for the
+-- plugin's lifetime with TTL expiry: this bounds repeated re-reviews on a
+-- scope (the fix-and-re-review loop). It does not bound per-implementer
+-- work: genuine per-implementer bounding would need a task-to-review
+-- linkage and is out of scope.
+local function iteration_key(reviewer, scope)
+    return table.concat({ reviewer, scope_key(scope) }, "\0")
 end
 
 -- The recorded round count for an iteration key: 0 when absent, and 0
@@ -258,14 +259,11 @@ end
 
 -- Validate a `background = true` request. Pure: `headless` (no task UI to
 -- wake or notify, e.g. under `maki -p`) is computed by the caller. Returns
--- the rejection reason, or nil when background is allowed.
-function M.background_error(invoker, allow_background, headless)
+-- the rejection reason, or nil when background is allowed. Only the
+-- main-audience tool can dispatch, so no invoker check is needed.
+function M.background_error(allow_background, headless)
     if allow_background == false then
         return "background dispatches are disabled (allow_background = false)"
-    end
-    if invoker.name ~= "main" then
-        return "background dispatches are main-only: a nested delegate's tool call "
-            .. "must stay synchronous so its result reaches the specialist's own report"
     end
     if headless then
         return "background dispatches need the task UI (none here, e.g. under `maki -p`): "
@@ -274,16 +272,12 @@ function M.background_error(invoker, allow_background, headless)
     return nil
 end
 
--- Validate an `action` request. Pure. `status` is a read-only query and is
--- allowed from any invoker; `message`/`stop` act on live sessions and are
--- main-only, like task dispatches.
-function M.action_error(input, invoker)
+-- Validate an `action` request. Pure. The tool is registered for the main
+-- audience only, so status/message/stop are all main by construction.
+function M.action_error(input)
     local action = type(input) == "table" and input.action or nil
     if action ~= "status" and action ~= "message" and action ~= "stop" then
         return 'action must be "status", "message", or "stop"'
-    end
-    if action ~= "status" and invoker.name ~= "main" then
-        return 'action = "' .. action .. '" is main-only'
     end
     if action == "message" and (type(input.text) ~= "string" or input.text == "") then
         return 'action = "message" needs text'
@@ -305,12 +299,12 @@ end
 -- ({ used = n }); the real per-call budget is counted again inside the
 -- spawned run, starting from the number of targets this pass refused, so a
 -- target is never counted twice.
-function M.validate_background_target(cwd, target, invoker, peek)
+function M.validate_background_target(cwd, target, peek)
     local spec, gerr = Registry.get(cwd, target.specialist)
     if not spec then
         return gerr or ("unknown specialist: " .. target.specialist)
     end
-    local _, perr = M.check_policy(target, spec, invoker)
+    local kind, perr = M.check_policy(target, spec)
     if perr then
         return perr
     end
@@ -318,7 +312,6 @@ function M.validate_background_target(cwd, target, invoker, peek)
     if peek.used > Config.per_turn_budget then
         return string.format("per-turn delegation budget exhausted (%d)", Config.per_turn_budget)
     end
-    local kind = target.kind or (spec.type == "review" and "review" or "task")
     if kind == "task" and #target.claims > 0 and Config.strict_claims then
         local conflicts = find_claim_conflicts(State.claims, target.claims, M._self_overlap_skip(target))
         if #conflicts > 0 then
@@ -482,60 +475,23 @@ end
 -- Policy engine
 -- ---------------------------------------------------------------------------
 
-local function chain_names(chain)
-    local set = {}
-    for _, hop in ipairs(chain or {}) do
-        set[hop.name] = true
-    end
-    return set
+-- The default kind for a target: review-type specialists run as reviews.
+-- One definition, shared by check_policy and the result tables.
+local function default_kind(target, spec)
+    return target.kind or (spec.type == "review" and "review" or "task")
 end
 
--- Validate one target against the invoker's policy. Returns (kind, error).
-function M.check_policy(target, spec, invoker)
-    local names = chain_names(invoker.chain)
-    if names[target.specialist] then
-        return nil, "delegation cycle: " .. target.specialist .. " is already in the invocation chain"
-    end
-    if invoker.name == target.specialist then
-        return nil, "delegation cycle: " .. target.specialist .. " cannot delegate to itself"
-    end
-
-    local kind = target.kind or (spec.type == "review" and "review" or "task")
-    local depth = #invoker.chain + 1
-
-    if kind == "consult" then
-        -- Consults are main-only in v1: nested delegate schemas never offer the
-        -- kind, and check_policy refuses it from any non-main invoker. No depth
-        -- cap is needed (consults cannot nest and build no delegate tool).
-        if invoker.name ~= "main" then
-            return nil, "consultations are main-only"
-        end
-        return kind, nil
-    end
-
-    -- Kind/type consistency. Review-type specialists are leaves and can only
-    -- run as reviews; and from a nested session, only review-type targets are
-    -- on offer, so kind relabelling cannot re-open nested task dispatch by
-    -- dressing an implementation specialist up as kind = "review".
-    if spec.type == "review" and kind ~= "review" then
-        return nil, target.specialist .. ' is a review-type specialist; only kind = "review" dispatches are valid'
-    end
-    if invoker.name ~= "main" and kind == "review" and spec.type ~= "review" then
+-- Validate one target against policy. Returns (kind, error). Specialists
+-- never dispatch, so policy checks only kind/type consistency. A consult
+-- runs on either type: the kind selects the advisory read-only envelope,
+-- so it is exempt from the review-type rule.
+function M.check_policy(target, spec)
+    local kind = default_kind(target, spec)
+    -- normalize_target admits only review/task/consult, so a review-type
+    -- specialist dispatched as anything but a review or a consult is a task.
+    if kind == "task" and spec.type == "review" then
         return nil,
-            "nested dispatches may only target review-type specialists: route implementation work through the orchestrator"
-    end
-
-    if kind == "review" then
-        if depth > Config.review_max_depth then
-            return nil, string.format("review depth %d exceeds review_max_depth %d", depth, Config.review_max_depth)
-        end
-    else
-        -- task requests are main-only: cross-discipline routing is the
-        -- orchestrator's job (fan-out); a specialist only ever reports gaps back.
-        if invoker.name ~= "main" then
-            return nil,
-                "task dispatches are main-only: route cross-discipline work through the orchestrator, not a nested dispatch"
-        end
+            target.specialist .. ' is a review-type specialist; only kind = "review" or a consult dispatch is valid'
     end
     return kind, nil
 end
@@ -829,40 +785,13 @@ M._self_overlap_skip = function(target)
     end
 end
 
--- Review-type targets a nested delegate tool may call, offered only when
--- the invoker sets `delegate = { reviews = true }`. The generated
--- description enumerates exactly these.
-local function nested_allowed_targets(cwd, spec)
-    local catalog = Registry.catalog(cwd)
-    local allowed = {}
-    if spec.delegate and spec.delegate.reviews then
-        for name, s in pairs(catalog) do
-            if s.type == "review" then
-                allowed[#allowed + 1] = {
-                    name = name,
-                    kind = "review",
-                    default_kind = "review",
-                    description = s.description,
-                }
-            end
-        end
-    end
-    table.sort(allowed, function(a, b)
-        if a.name ~= b.name then
-            return a.name < b.name
-        end
-        return a.kind < b.kind
-    end)
-    return allowed
-end
-
 -- The per-target pipeline: resolve spec -> policy -> budgets -> snapshot ->
 -- claims -> open session -> prompt. Fills in and returns the caller-owned
 -- `result` table as it goes; policy refusals set status "refused" with an
 -- error, transport failures set "failed" or "cancelled". Raises propagate
 -- to run_target, which owns the result table and can therefore purge
 -- whatever bookkeeping the body registered before dying.
-local function run_target_body(ctx, target, invoker, call, result)
+local function run_target_body(ctx, target, call, result)
     local cwd = call.cwd
     local spec, gerr, gwarnings = Registry.get(cwd, target.specialist)
     if not spec then
@@ -873,9 +802,9 @@ local function run_target_body(ctx, target, invoker, call, result)
     for _, w in ipairs(gwarnings or {}) do
         result.warnings[#result.warnings + 1] = w
     end
-    result.kind = target.kind or (spec.type == "review" and "review" or "task")
+    result.kind = default_kind(target, spec)
 
-    local kind, perr = M.check_policy(target, spec, invoker)
+    local kind, perr = M.check_policy(target, spec)
     if not kind then
         result.status = "refused"
         result.error = perr
@@ -900,7 +829,7 @@ local function run_target_body(ctx, target, invoker, call, result)
 
     -- iteration cap (fix<->re-review ping-pong guard)
     if kind == "review" then
-        local it_key = iteration_key(invoker.name, spec.name, target.scope.files)
+        local it_key = iteration_key(spec.name, target.scope.files)
         local count = count_iterations(State.iterations, it_key, now(), Config.iteration_ttl)
         local cap = spec_cap(spec)
         if count >= cap then
@@ -958,30 +887,6 @@ local function run_target_body(ctx, target, invoker, call, result)
     end
 
     -- spawn
-    local invocation = {
-        chain = invoker.chain,
-        depth = #invoker.chain + 1,
-        brief = target.brief,
-    }
-    local local_tools
-    if kind == "task" and spec.delegate and spec.delegate.reviews then
-        local allowed = nested_allowed_targets(cwd, spec)
-        local child_invoker = {
-            name = spec.name,
-            chain = (function()
-                local c = {}
-                for _, hop in ipairs(invoker.chain) do
-                    c[#c + 1] = hop
-                end
-                c[#c + 1] = { name = spec.name, kind = kind }
-                return c
-            end)(),
-        }
-        local_tools = SB.build_local_delegate(ctx, child_invoker, allowed, function(input, inner_invoker)
-            return M.handle(ctx, input, inner_invoker or child_invoker, call)
-        end)
-    end
-
     -- hold the concurrency slot across open + prompt; released on every
     -- path, a raise included (_slot_held tells run_target's purge)
     State.active = State.active + 1
@@ -993,7 +898,7 @@ local function run_target_body(ctx, target, invoker, call, result)
     -- (same meta either way, and adopt()/identify re-verify against the live
     -- task list before any relay).
     local listed_before = Permissions.snapshot_ids(ctx)
-    local sess, oerr = SB.open_session(ctx, spec, kind, invocation, cwd, local_tools, call.bg_session)
+    local sess, oerr = SB.open_session(ctx, spec, kind, cwd, call.bg_session)
     if not sess then
         State.active = math.max(0, State.active - 1)
         result._slot_held = nil
@@ -1021,9 +926,9 @@ local function run_target_body(ctx, target, invoker, call, result)
         M.running_attach(target._dispatch.id, target._dispatch.idx, sess, task_id, kind)
     end
 
-    -- brief: self-contained task + identity + (reviews) changed files + diff
+    -- brief: self-contained task + (reviews) changed files + diff
     local brief = table.concat({
-        string.format("Task from %s (%s dispatch):", invoker.name, kind),
+        string.format("%s dispatch:", kind),
         target.brief,
     }, "\n\n")
     if kind == "review" then
@@ -1100,7 +1005,7 @@ local function run_target_body(ctx, target, invoker, call, result)
     end
 
     if kind == "review" then
-        local it_key = iteration_key(invoker.name, spec.name, target.scope.files)
+        local it_key = iteration_key(spec.name, target.scope.files)
         bump_iterations(State.iterations, it_key, now())
     end
 
@@ -1111,18 +1016,17 @@ end
 -- dying (concurrency slot, claim row) is purged, so the claim row cannot
 -- outlive the dispatch. The error then propagates to the fan-out's pcall,
 -- which reports the target as a pipeline failure.
-local function run_target(ctx, target, invoker, call)
+local function run_target(ctx, target, call)
     local result = {
         specialist = target.specialist,
         kind = target.kind,
         brief = target.brief,
-        chain = invoker.chain,
         warnings = {},
         scope_files = {},
         claims = target.claims,
         status = "failed",
     }
-    local ok, body_result = pcall(run_target_body, ctx, target, invoker, call, result)
+    local ok, body_result = pcall(run_target_body, ctx, target, call, result)
     if not ok then
         if result._slot_held then
             result._slot_held = nil
@@ -1342,11 +1246,11 @@ function M.request_compact(parent_session, task_id)
 end
 
 -- The action = "status" | "message" | "stop" handler: query or reach the
--- specialists of in-flight dispatches opened by the caller's session
--- (message/stop are main-only, enforced by action_error). Returns
--- (text, is_error).
-function M.handle_action(ctx, input, invoker)
-    local aerr = M.action_error(input, invoker)
+-- specialists of in-flight dispatches opened by the caller's session. The
+-- tool is registered for the main audience only, so every action is
+-- main-only by construction. Returns (text, is_error).
+function M.handle_action(ctx, input)
+    local aerr = M.action_error(input)
     if aerr then
         return "error: " .. aerr, true
     end
@@ -1423,9 +1327,9 @@ end
 -- recorded as a failed result (the fan-out must not abort the siblings).
 -- Shared by the background and synchronous dispatch paths so a fix to the
 -- worker's failure handling cannot drift between the two.
-local function fan_out_worker(sem, ctx, invoker, call, disp_id, idx, target, results)
+local function fan_out_worker(sem, ctx, call, disp_id, idx, target, results)
     local permit = sem:acquire()
-    local ok, res = pcall(run_target, ctx, target, invoker, call)
+    local ok, res = pcall(run_target, ctx, target, call)
     permit:release()
     if not ok then
         res = {
@@ -1445,7 +1349,7 @@ end
 -- immediate tool errors), then move the fan-out plus the aggregation into a
 -- single maki.async.spawn and return a receipt. The spawned task delivers
 -- the aggregate report via maki.session.notify (wake = true).
-function M.handle_background(ctx, targets, invoker, cwd)
+function M.handle_background(ctx, targets, cwd)
     local parent_session = session_id_of(ctx)
     -- Headless: no session id to wake with the results (e.g. under `maki -p`),
     -- or no task UI at all. Checked here, not just via maki.task.list, so an
@@ -1457,7 +1361,7 @@ function M.handle_background(ctx, targets, invoker, cwd)
         end)
         headless = not (ok and type(tasks) == "table")
     end
-    local berr = M.background_error(invoker, Config.allow_background, headless)
+    local berr = M.background_error(Config.allow_background, headless)
     if berr then
         return "error: " .. berr, true
     end
@@ -1467,7 +1371,7 @@ function M.handle_background(ctx, targets, invoker, cwd)
     local pending = {}
     local refused = {}
     for _, target in ipairs(targets) do
-        local verr = M.validate_background_target(cwd, target, invoker, peek)
+        local verr = M.validate_background_target(cwd, target, peek)
         if verr then
             refused[#refused + 1] = {
                 specialist = target.specialist,
@@ -1515,7 +1419,7 @@ function M.handle_background(ctx, targets, invoker, cwd)
                 local fns = {}
                 for idx, target in ipairs(pending) do
                     fns[#fns + 1] = function()
-                        fan_out_worker(sem, ctx, invoker, run_call, disp_id, idx, target, results)
+                        fan_out_worker(sem, ctx, run_call, disp_id, idx, target, results)
                     end
                 end
                 maki.async.gather(fns)
@@ -1581,23 +1485,11 @@ function M.handle_background(ctx, targets, invoker, cwd)
     return Report.format_receipt(disp_id, targets, refused), false
 end
 
--- The per-run `call` table for a nested (inherited) dispatch. Pure. Only
--- `bg_session` propagates from the parent call: the nested budget restarts
--- at 0, keeping a nested fan-out's full per-turn budget.
-function M.inherited_call(cwd, inherited_call)
-    return {
-        cwd = cwd,
-        used = 0,
-        bg_session = inherited_call and inherited_call.bg_session or nil,
-    }
-end
-
--- Shared pipeline for the registered tool and nested local tools.
--- Returns (llm_output_string, is_error).
-function M.handle(ctx, input, invoker, inherited_call)
-    invoker = invoker or { name = "main", chain = {} }
+-- Shared pipeline for the registered tool. Returns (llm_output_string,
+-- is_error).
+function M.handle(ctx, input)
     if type(input) == "table" and input.action ~= nil then
-        return M.handle_action(ctx, input, invoker)
+        return M.handle_action(ctx, input)
     end
 
     local targets, err = M.normalize_input(input)
@@ -1622,10 +1514,10 @@ function M.handle(ctx, input, invoker, inherited_call)
     end
 
     if input.background == true then
-        return M.handle_background(ctx, targets, invoker, cwd)
+        return M.handle_background(ctx, targets, cwd)
     end
 
-    local call = M.inherited_call(cwd, inherited_call)
+    local call = { cwd = cwd, used = 0 }
     local results = {}
 
     -- the dispatch is addressable by `action` calls while it runs
@@ -1658,7 +1550,7 @@ function M.handle(ctx, input, invoker, inherited_call)
     local fns = {}
     for i, target in ipairs(targets) do
         fns[#fns + 1] = function()
-            fan_out_worker(sem, ctx, invoker, call, disp_id, i, target, results)
+            fan_out_worker(sem, ctx, call, disp_id, i, target, results)
         end
     end
     local ok_gather, gather_err = pcall(maki.async.gather, fns)

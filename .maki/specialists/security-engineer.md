@@ -79,11 +79,12 @@ SECURITY.md before you review.
    Flag any code calling the network itself, and any `set_slot`,
    `declare_slot`, or other slot wrap beyond the two named above. Catalog
    guidance goes only through `register_prompt_hint`.
-7. **`audiences = { "main" }` on the orchestrator delegate tool** is the
-   chain-bypass guard; nested delegation exists only as per-invoker
-   `local_tools` closures, and consults run the advisory review tool set,
-   refused by `check_policy` from any non-main invoker. Flag any path that
-   hands the orchestrator tool — or a consult — to a sub session.
+7. **No specialist ever dispatches.** No specialist toolset contains any
+   dispatch tool; the plugin builds no local tools. `audiences = { "main" }`
+   on the orchestrator delegate tool keeps the only dispatch channel in the
+   main session; consults run the advisory review tool set. Flag any path
+   that gives a sub session the delegate tool or lets a sub session start a
+   consult.
 8. **Session hygiene** follows STYLE.md's error-handling rules; `mcp` is
    spec-driven at the session call site (default `false`), and the spec's
    model and thinking clamps pass through. Flag hard-coded `mcp = true`,
@@ -106,7 +107,7 @@ SECURITY.md before you review.
    satisfies the completion gate without a known verdict, and any claim that
    coverage proves more than coverage.
 10. **Budgets are handler-enforced resource controls:** per-turn
-    delegation budget, concurrency cap, review depth cap, iteration cap —
+    delegation budget, concurrency cap, iteration cap —
     flag any budget that would not be enforced in a handler. Not every
     configured bound is a security boundary; see SECURITY.md's
     configuration reference.

@@ -2,9 +2,9 @@
 #
 # SPDX-License-Identifier: MIT
 
-# Task dispatch, driven through one live `maki -p` run per test. Nested
-# delegation is not covered here: see CONTRIBUTING.md for the headless
-# limitation.
+# Task dispatch, driven through one live `maki -p` run per test. Specialists
+# never dispatch: review dispatches are covered in review.bats, driven from
+# the main session.
 
 load 'helpers'
 

@@ -167,10 +167,10 @@ Registry discovery loads definitions only from the project and global
 
 The controls that preserve orchestration authority are:
 
-- `delegate` is main-audience only. Nested delegation uses generated local
-  tools and permits reviews only. Task dispatches and consults are main-only.
-- Cycle detection, review-depth limits, and per-specialist iteration limits
-  are enforced in dispatch handlers.
+- `delegate` is main-audience only. Specialists never dispatch: no specialist
+  toolset contains any dispatch tool, and the plugin builds no local tools.
+  Task dispatches and consults are main-only by construction.
+- Per-specialist iteration limits are enforced in dispatch handlers.
 - Sessions are spec-driven. `mcp` defaults to false and is enabled only when
   the specialist definition sets it. Model and thinking clamps pass through to
   the session.
@@ -242,8 +242,8 @@ correctness:
 ## Resource and concurrency controls
 
 Dispatch handlers enforce budgets for per-turn delegation count, concurrent
-sessions, review depth, and fix-to-re-review iterations. These budgets are
-resource controls. Not every configured bound is a security boundary.
+sessions, and fix-to-re-review iterations. These budgets are resource controls.
+Not every configured bound is a security boundary.
 
 Other bounds are `review_files_cap`, per-file and total diff caps, and the
 200-path scope render limit. Claims detect overlapping work and optionally
@@ -262,7 +262,7 @@ a table also retains the defaults.
 A budget is a resource bound. Not every option is a security boundary; some
 preserve context or control workflow behaviour.
 
-### Delegation budgets and depth
+### Delegation budgets
 
 **`max_active`** — number
 
@@ -274,24 +274,15 @@ limit how many targets a call can declare.
 **`per_turn_budget`** — number
 
 Counts every target in one `delegate` invocation. A target beyond the cap is
-refused. Nested local `delegate` calls receive their own counter.
-`background = true` validation preflights every target before spawning, so
-budget and policy refusals are reported before the pending fan-out starts.
-The spawned run accounts for refused targets so each target counts exactly
-once.
-
-**`review_max_depth`** — number
-
-Applies to review dispatches only. Depth is the invoker's chain length plus
-one, and a review deeper than the cap is refused. The `task` and `consult`
-kinds have separate main-only policy. Consults need no depth cap because they
-cannot nest.
+refused. `background = true` validation preflights every target before spawning,
+so budget and policy refusals are reported before the pending fan-out starts.
+The spawned run accounts for refused targets so each target counts exactly once.
 
 **`iteration_cap`** — number
 
-Bounds fix-and-re-review rounds per implementer, reviewer, and scope. A
-specialist's `max_iterations` overrides it. Every completed review increments
-the count, and the next review is refused when the count reaches the cap.
+Bounds fix-and-re-review rounds per reviewer and scope. A specialist's
+`max_iterations` overrides it. Every completed review increments the count, and
+the next review is refused when the count reaches the cap.
 
 **`iteration_ttl`** — number
 

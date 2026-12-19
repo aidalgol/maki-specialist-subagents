@@ -14,7 +14,7 @@ local M = {}
 -- ---------------------------------------------------------------------------
 
 -- Draw the /specialists view into `buf`: the discovered catalog (name,
--- type, description, source root, review files, delegation, skills), the
+-- type, description, source root, review files, skills), the
 -- live in-flight dispatches, then any discovery warnings and errors.
 -- `dispatch_state` is the dispatch module, read through its `_state`
 -- bookkeeping table.
@@ -49,15 +49,6 @@ function M.render(buf, cwd, dispatch_state)
         local extra = {}
         if s.review.files and #s.review.files > 0 then
             extra[#extra + 1] = "files: " .. table.concat(s.review.files, ", ")
-        end
-        if s.delegate then
-            local d = {}
-            if s.delegate.reviews then
-                d[#d + 1] = "reviews"
-            end
-            if #d > 0 then
-                extra[#extra + 1] = "delegates: " .. table.concat(d, " ")
-            end
         end
         if s.skills and #s.skills > 0 then
             extra[#extra + 1] = "skills: " .. table.concat(s.skills, ", ")

@@ -28,9 +28,9 @@ A specialist is a named subagent that the main agent dispatches through the
 
 - **review** — a leaf. It reviews changes and returns a verdict. It has no
   `delegate` tool and cannot dispatch work itself.
-- **implementation** — a worker. It can change files and, if its definition
-  allows it, can delegate further: reviews of its own changes, or tasks to
-  other implementation specialists.
+- **implementation** — a worker. It can change files but never dispatches: it
+  has no delegate tool. Work it identifies as outside its brief is reported
+  in its summary; the orchestrator dispatches any follow-up.
 
 Specialists are discovered from two places:
 
@@ -122,19 +122,6 @@ return {
 }
 ```
 
-One more field, valid only when `type = "implementation"`:
-
-```lua
-  -- true lets the specialist have any review specialist review its own
-  -- changes. Nested delegation exists for this fix<->re-review loop;
-  -- cross-discipline routing is the orchestrator's job (fan-out), so
-  -- `kind = "task"` dispatches from a nested session are refused.
-  delegate = { reviews = true },
-```
-
-On a `review`-type specialist, `delegate` is ignored and produces a discovery
-warning: reviewers are leaves by construction.
-
 Unknown keys do not fail validation; they produce a discovery warning and are
 ignored.
 
@@ -147,12 +134,13 @@ Default tools depend on `type`:
   what a reviewer needs, and Maki's permission system is the security
   mechanism. Narrow it with `tools.except` if a reviewer does not need web
   access.
-- **implementation**: the full `general_sub` toolset, minus interactive tools,
-  plus a nested `delegate` tool per its `delegate` policy. Over-cost
-  containers (`batch`, `code_execution`, `task`) and capability-less
+- **implementation**: the full `general_sub` toolset, minus interactive tools.
+  Three classes of tool are always excluded: over-cost
+  containers (`batch`, `code_execution`, `task`); capability-less
   built-ins (`skill`, `todo_write`, `memory`, `view_image`, `task_stop`,
-  `task_message`) are always excluded: either would price the session at
-  permissions the plugin's narrow grants do not include. If a session is
+  `task_message`), which would price the session at
+  permissions the plugin's narrow grants do not include; and the dispatch
+  tool `delegate` — specialists never dispatch. If a session is
   still refused on a tool, the builder retries without it and logs what was
   dropped. `skills = { ... }` still works: bodies are injected at dispatch
   time.
@@ -212,6 +200,12 @@ be upfront in the agent's context: weigh how vital that is against the
 risk of the restatement drifting from the source of truth, and prefer a
 brief idiom over the rule's content.
 
+Never write delegation routing into an instruction file: do not say when to
+dispatch to which other specialist. Specialists never dispatch. Define the
+scope boundary, and require out-of-scope findings in the summary — what
+needs doing, where (files or paths), and why it is outside the brief. The
+orchestrator routes the follow-ups.
+
 ## Delegate primer
 
 Knowing how the harness invokes a specialist helps you write a definition it
@@ -233,27 +227,23 @@ can live within:
   specialist is exempt: one fan-out dispatching the same specialist twice
   with overlapping claims is a deliberate routing decision, not a conflict.
 - **Budgets.** Defaults: `max_active` 6 concurrent sessions per fan-out,
-  `per_turn_budget` 16 dispatches per call, review nesting depth 2, and a
-  fix-to-re-review iteration cap of 3. Every budget is enforced in the
-  dispatch handler, never in prompt text.
-- **Nested delegation is review-only.** `kind = "task"` dispatches are
-  main-only. Cross-discipline routing (which specialist changes which files)
-  is the orchestrator's job: fan out over `targets`. A specialist that finds
-  work outside its brief reports the gap back instead of dispatching; a
-  delegated specialist may only have its own changes reviewed.
+  `per_turn_budget` 16 dispatches per call, and a
+  fix-to-re-review iteration cap of 3 (per reviewer and scope). Every budget
+  is enforced in the dispatch handler, never in prompt text.
+- **Specialists never dispatch.** No specialist has a delegate tool. A
+  specialist that finds work outside its brief reports the gap in its
+  summary (what needs doing, where, and why it is outside the brief); the
+  orchestrator routes the follow-up, fanning out over `targets`.
 - **Background dispatches.** `background = true` returns a receipt
   immediately; the aggregated report arrives as a message when the fan-out
   completes. Main-only.
-- **In-flight actions.** While a dispatch runs, `action` operates on its
-  specialists instead of dispatching new work: `action = "status"` lists
-  the in-flight dispatches from this session (read-only, allowed from any
-  invoker); `action = "message"` queues text to each matched specialist's
-  live session (main-only; a compaction is queued on the specialist session
-  so its continued run has context room); `action = "stop"` closes matched
-  live sessions so their blocked prompts return as cancelled (main-only).
-  The `dispatch` option targets one dispatch id from a background receipt;
-  without it, the action applies to every in-flight dispatch opened from
-  this session.
+- **In-flight actions.** While a dispatch runs, `action` operates on its specialists instead of
+  dispatching new work. `action = "status"` lists the in-flight dispatches from this session
+  (read-only). `action = "message"` queues text to each matched specialist's live session; a
+  compaction is queued on the specialist session so its continued run has context room.
+  `action = "stop"` closes matched live sessions so their blocked prompts return as cancelled.
+  The `dispatch` option targets one dispatch id from a background receipt; without it,
+  the action applies to every in-flight dispatch opened from this session.
 - **Fresh reviews, no cache.** Every review dispatch runs a fresh
   specialist session; the plugin persists no review results. A repeated
   review of unchanged files spends another session and is subject to the

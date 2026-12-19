@@ -10,5 +10,4 @@ return {
     type = "implementation",
     description = "Second fixture implementer: creates the file its brief names with the content its brief gives.",
     instructions = "file-writer.md",
-    delegate = { reviews = true },
 }

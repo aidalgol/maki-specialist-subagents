@@ -404,7 +404,6 @@ function TestReport:test_format_target_review_section_carries_verdict()
         status = "done",
         verdict = "approve",
         scope_files = { "a.scss" },
-        chain = {},
         warnings = {},
         tokens = { input = 1200, output = 300 },
         duration_ms = 45000,
@@ -412,7 +411,7 @@ function TestReport:test_format_target_review_section_carries_verdict()
     lu.assertStrContains(text, "scss-reviewer (review) -- approve")
     lu.assertStrContains(text, "Files: a.scss")
     lu.assertStrContains(text, "1.2k in / 0.3k out")
-    lu.assertStrContains(text, "Chain: main")
+    lu.assertNotStrContains(text, "Chain:", "the per-target report carries no invocation chain line")
 end
 
 function TestReport:test_format_target_unparsable_review_surfaces_raw_text()
@@ -421,7 +420,6 @@ function TestReport:test_format_target_unparsable_review_surfaces_raw_text()
         kind = "review",
         status = "done",
         scope_files = {},
-        chain = {},
         warnings = {},
         raw = "no tail at all",
     })
@@ -523,7 +521,6 @@ function TestReport:test_format_target_groups_ranked_findings_canonically_and_re
         },
         summary = "s",
         scope_files = {},
-        chain = {},
         warnings = {},
     })
     local expected_order = {
@@ -560,7 +557,6 @@ function TestReport:test_format_target_omits_empty_ranked_groups()
         findings = { { id = "H1", severity = "high", text = "only high" } },
         summary = "s",
         scope_files = {},
-        chain = {},
         warnings = {},
     })
     lu.assertStrContains(text, "HIGH:\nH1. only high")
@@ -581,7 +577,6 @@ function TestReport:test_format_target_keeps_legacy_numbered_list_without_ranked
         },
         summary = "s",
         scope_files = {},
-        chain = {},
         warnings = {},
     })
     lu.assertStrContains(text, "\n 1. legacy one\n 2. legacy two")
@@ -608,11 +603,10 @@ function TestReport:test_format_target_renders_mixed_ranked_and_legacy_findings(
         },
         summary = "s",
         scope_files = {},
-        chain = {},
         warnings = {},
     })
     lu.assertStrContains(text, "\nHIGH:\nH1. ranked high\nNIT:\nN1. ranked nit\n")
-    lu.assertStrContains(text, "\n 7. numbered legacy\n 2. unnumbered legacy\n 3. weird severity row\n")
+    lu.assertStrContains(text, "\n 7. numbered legacy\n 2. unnumbered legacy\n 3. weird severity row")
     for _, model_id in ipairs({ "H9", "N5", "C7" }) do
         lu.assertNotStrContains(text, model_id)
     end
@@ -651,10 +645,9 @@ function TestReport:test_parse_review_ranked_tail_and_raw_fallback()
         findings = p.findings,
         summary = p.summary,
         scope_files = {},
-        chain = {},
         warnings = {},
     })
-    lu.assertStrContains(rendered, "\nBLOCKING:\nB1. blocking item\nHIGH:\nH1. high item\nLOW:\nL1. low item\n")
+    lu.assertStrContains(rendered, "\nBLOCKING:\nB1. blocking item\nHIGH:\nH1. high item\nLOW:\nL1. low item")
 
     local raw = Report.parse_review("this model ignored the contract entirely")
     lu.assertEquals(raw.known, false)
@@ -691,7 +684,6 @@ function TestReport:test_format_aggregate_consult_result_renders_without_review_
             status = "done",
             summary = long:sub(1, 4000),
             raw = long,
-            chain = {},
             warnings = {},
             tokens = { input = 900, output = 700 },
             duration_ms = 12000,
@@ -895,7 +887,6 @@ function TestReport:test_format_target_partially_parsed_review_appends_raw_after
         findings = {},
         summary = nil,
         scope_files = {},
-        chain = {},
         warnings = {},
         raw = "some raw tail",
     })
@@ -914,7 +905,6 @@ function TestReport:test_format_target_verdict_with_findings_hides_raw()
         findings = { { n = 1, text = "x" } },
         summary = nil,
         scope_files = {},
-        chain = {},
         warnings = {},
         raw = "SECRET RAW",
     })
@@ -932,7 +922,6 @@ function TestReport:test_format_target_verdict_with_summary_only_hides_raw()
         findings = {},
         summary = "fine overall",
         scope_files = {},
-        chain = {},
         warnings = {},
         raw = "STILL SECRET",
     })
@@ -996,7 +985,6 @@ function TestReport:test_format_target_files_line_truncates_with_count_suffix()
         verdict = "approve",
         findings = { { n = 1, text = "x" } },
         scope_files = numbered_paths(205),
-        chain = {},
         warnings = {},
     })
     lu.assertStrContains(text, "Files: src/f1.lua, ")

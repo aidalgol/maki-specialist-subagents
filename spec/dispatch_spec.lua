@@ -2,11 +2,10 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- Dispatch pure surface: input normalization, the policy engine (cycle
--- checks, review depth cap, main-only task/consult dispatches), iteration
--- bookkeeping, claim overlap, the snapshot resolver, the running-dispatch
--- registry, headless background refusal, and the action handler (status, and
--- the message -> maki.session.notify fallback).
+-- Dispatch pure surface: input normalization, the policy engine (kind/type
+-- consistency), iteration bookkeeping, claim overlap, the snapshot resolver,
+-- the running-dispatch registry, headless background refusal, and the action
+-- handler (status, and the message -> maki.session.notify fallback).
 -- The action tests stub _G.maki; setUp and tearDown clear it so the
 -- hostless-guard test still sees no host.
 
@@ -16,8 +15,8 @@ local TestDispatch = {}
 local Config = require("specialist_subagents.config")
 local Dispatch = require("specialist_subagents.dispatch")
 
-local function ok_policy(target, spec, invoker)
-    local kind, err = Dispatch.check_policy(target, spec, invoker)
+local function ok_policy(target, spec)
+    local kind, err = Dispatch.check_policy(target, spec)
     return kind ~= nil, err
 end
 
@@ -93,113 +92,37 @@ function TestDispatch:test_normalize_input_rejects_malformed_input()
     lu.assertEquals(Dispatch.normalize_input({ targets = { { specialist = "a" } } }), nil)
 end
 
-function TestDispatch:test_policy_main_can_dispatch_anything()
-    local main = { name = "main", chain = {} }
-    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec, main))
-    lu.assertTrue(ok_policy({ specialist = "test-engineer", brief = "b" }, impl_spec, main))
-end
-
-function TestDispatch:test_policy_cycle_through_the_chain_is_refused()
-    local invoker = {
-        name = "impl",
-        chain = { { name = "test-engineer", kind = "task" } },
-    }
-    local ok, err = ok_policy({ specialist = "test-engineer", brief = "b" }, impl_spec, invoker)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "cycle")
-end
-
-function TestDispatch:test_policy_self_delegation_is_refused()
-    local ok, err = ok_policy(
-        { specialist = "test-engineer", brief = "b" },
-        impl_spec,
-        { name = "test-engineer", chain = {} }
-    )
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "cycle")
-end
-
-function TestDispatch:test_policy_review_depth_cap()
-    local deep = {
-        name = "reviewer",
-        chain = { { name = "a", kind = "task" }, { name = "b", kind = "review" } },
-    }
-    local ok, err = ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec, deep)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "depth")
-    -- depth 2 (one ancestor hop) is allowed
-    local mid = { name = "impl", chain = { { name = "a", kind = "task" } } }
-    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec, mid))
-end
-
-function TestDispatch:test_policy_nested_task_dispatch_is_refused_main_only()
-    -- Nested (non-main) invokers can no longer task-dispatch, allowlisted or
-    -- not: kind = "task" dispatches are main-only.
-    local invoker = { name = "test-engineer", chain = {} }
-    local target = { specialist = "component-implementer", brief = "b" }
-    local ok, err = ok_policy(target, impl_spec, invoker)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "main-only")
-    lu.assertStrContains(err, "task dispatches are main-only")
-end
-
-function TestDispatch:test_policy_nested_review_dispatch_still_passes_without_a_delegate_field()
-    -- The same invoker shape can still dispatch a review-type specialist;
-    -- the invoker carries no delegate field (nested delegation is review-only).
-    local invoker = { name = "test-engineer", chain = {} }
-    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec, invoker))
-    -- A nested implementer (itself task-delegated) can still request a review
-    local nested = {
-        name = "impl",
-        chain = { { name = "test-engineer", kind = "task" } },
-    }
-    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec, nested))
+function TestDispatch:test_policy_dispatches_both_specialist_types_with_the_type_default_kind()
+    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec))
+    lu.assertTrue(ok_policy({ specialist = "test-engineer", brief = "b" }, impl_spec))
 end
 
 function TestDispatch:test_policy_kind_defaults_follow_the_specialist_type()
-    local main = { name = "main", chain = {} }
-    local kind = Dispatch.check_policy({ specialist = "x", brief = "b" }, review_spec, main)
+    local kind = Dispatch.check_policy({ specialist = "x", brief = "b" }, review_spec)
     lu.assertEquals(kind, "review")
-    kind = Dispatch.check_policy({ specialist = "x", brief = "b" }, impl_spec, main)
+    kind = Dispatch.check_policy({ specialist = "x", brief = "b" }, impl_spec)
     lu.assertEquals(kind, "task")
-    kind = Dispatch.check_policy({ specialist = "x", brief = "b", kind = "review" }, impl_spec, main)
+    kind = Dispatch.check_policy({ specialist = "x", brief = "b", kind = "review" }, impl_spec)
     lu.assertEquals(kind, "review", "explicit kind overrides the type default")
 end
 
-function TestDispatch:test_policy_nested_kind_review_relabel_of_implementation_specialist_is_refused()
-    -- A nested invoker cannot re-open nested task dispatch by dressing an
-    -- implementation specialist up as kind = "review".
-    local invoker = { name = "test-engineer", chain = {} }
-    local ok, err =
-        ok_policy({ specialist = "component-implementer", brief = "b", kind = "review" }, impl_spec, invoker)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "review-type specialists")
+function TestDispatch:test_policy_review_type_specialist_refuses_task_kind()
+    -- Review-type specialists are leaves: a task dispatch is refused for them
+    -- whatever the caller. kind = "consult" is exempt (see the consult test).
+    local ok, err = ok_policy({ specialist = "scss-reviewer", brief = "b", kind = "task" }, review_spec)
+    lu.assertEquals(ok, false, "kind = task is refused for a review-type specialist")
+    lu.assertStrContains(err, 'is a review-type specialist; only kind = "review" or a consult dispatch is valid')
 end
 
-function TestDispatch:test_policy_review_type_specialist_refuses_non_review_kind()
-    -- Review-type specialists are leaves: only kind = "review" dispatches are
-    -- valid for them, even from main.
-    local main = { name = "main", chain = {} }
-    local ok, err = ok_policy({ specialist = "scss-reviewer", brief = "b", kind = "task" }, review_spec, main)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, 'only kind = "review"')
+-- The kind/type rule runs one way: a review-kind dispatch of an implementation
+-- specialist is legitimate, and a review-type specialist names its allowed
+-- kind explicitly.
+function TestDispatch:test_policy_review_kind_on_an_implementation_specialist_is_allowed()
+    lu.assertTrue(ok_policy({ specialist = "component-implementer", brief = "b", kind = "review" }, impl_spec))
 end
 
-function TestDispatch:test_policy_main_explicit_review_kind_on_implementation_specialist_still_passes()
-    -- Main invoking an implementation specialist in review mode is legitimate
-    -- (the kind default test pins the returned kind; this pins acceptance).
-    local main = { name = "main", chain = {} }
-    lu.assertTrue(ok_policy({ specialist = "component-implementer", brief = "b", kind = "review" }, impl_spec, main))
-end
-
-function TestDispatch:test_policy_nested_review_kind_on_review_type_specialist_still_passes()
-    -- The nested review-only rule must not swallow legitimate nested reviews
-    -- that name their kind explicitly.
-    local invoker = {
-        name = "impl",
-        chain = { { name = "test-engineer", kind = "task" } },
-    }
-    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b", kind = "review" }, review_spec, invoker))
+function TestDispatch:test_policy_explicit_review_kind_on_a_review_type_specialist_passes()
+    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b", kind = "review" }, review_spec))
 end
 
 function TestDispatch:test_normalize_input_files_basis_round_trips_with_files_intact()
@@ -374,74 +297,63 @@ function TestDispatch:test_review_path_in_root_containment_guard_on_normalized_a
     lu.assertEquals(Dispatch._review_path_in_root(root, nil), nil)
 end
 
-function TestDispatch:test_policy_consults_are_main_only_but_run_on_both_specialist_types()
-    local main = { name = "main", chain = {} }
+function TestDispatch:test_policy_consults_are_accepted_on_both_specialist_types()
+    -- A consult runs on either type: the kind selects the advisory read-only
+    -- envelope, so it is exempt from the review-type rule.
     lu.assertEquals(
-        Dispatch.check_policy({ specialist = "x", brief = "b", kind = "consult" }, review_spec, main),
-        "consult",
-        "consult a review-type specialist"
-    )
-    lu.assertEquals(
-        Dispatch.check_policy({ specialist = "x", brief = "b", kind = "consult" }, impl_spec, main),
+        Dispatch.check_policy({ specialist = "x", brief = "b", kind = "consult" }, impl_spec),
         "consult",
         "consult an implementation-type specialist"
     )
-    local nested = { name = "impl", chain = { { name = "a", kind = "task" } } }
-    local ok, err = ok_policy({ specialist = "x", brief = "b", kind = "consult" }, impl_spec, nested)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "main-only")
-    -- even a main-chain implementer cannot consult
-    local child = {
-        name = "test-engineer",
-        chain = { { name = "test-engineer", kind = "task" } },
-    }
-    ok, err = ok_policy({ specialist = "x", brief = "b", kind = "consult" }, impl_spec, child)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "main-only")
+    local kind, err = Dispatch.check_policy({ specialist = "x", brief = "b", kind = "consult" }, review_spec)
+    lu.assertEquals(kind, "consult", "consult a review-type specialist")
+    lu.assertNil(err, "a consult of a review-type specialist is valid")
 end
 
 -- ---------------------------------------------------------------------------
 -- Iteration bookkeeping and claim overlap (pure helpers)
 -- ---------------------------------------------------------------------------
 
--- Per-(implementer, reviewer, scope) iteration counters shared across turns
--- with TTL expiry: this blocks an infinite fix<->re-review ping-pong.
+-- Per-(reviewer, scope) iteration counters shared across turns with TTL
+-- expiry: this bounds re-review thrash on a scope, blocking an infinite
+-- fix-and-re-review loop.
 function TestDispatch:test_iteration_counting_with_ttl()
     local it = {}
-    local key = Dispatch.iteration_key("main", "reviewer", { "a.lua" })
+    local key = Dispatch.iteration_key("reviewer", { "a.lua" })
     lu.assertEquals(Dispatch.count_iterations(it, key, 100, 3600), 0)
     lu.assertEquals(Dispatch.bump_iterations(it, key, 100), 1, "bump creates and counts the first round")
     lu.assertEquals(Dispatch.bump_iterations(it, key, 101), 2, "bump returns the new count")
     lu.assertEquals(Dispatch.count_iterations(it, key, 101, 3600), 2)
     lu.assertEquals(
-        Dispatch.count_iterations(it, Dispatch.iteration_key("impl", "reviewer", { "a.lua" }), 101, 3600),
+        Dispatch.count_iterations(it, Dispatch.iteration_key("other-reviewer", { "a.lua" }), 101, 3600),
         0,
-        "other implementers count separately"
+        "a different reviewer counts separately"
+    )
+    lu.assertEquals(
+        Dispatch.count_iterations(it, Dispatch.iteration_key("reviewer", { "b.lua" }), 101, 3600),
+        0,
+        "a different scope counts separately"
     )
     lu.assertEquals(Dispatch.count_iterations(it, key, 101 + 3601, 3600), 0, "expired entries reset")
 end
 
 function TestDispatch:test_iteration_key_is_scope_order_independent_and_sensitive()
     lu.assertEquals(
-        Dispatch.iteration_key("main", "r", { "b.lua", "a.lua" }),
-        Dispatch.iteration_key("main", "r", { "a.lua", "b.lua" }),
+        Dispatch.iteration_key("r", { "b.lua", "a.lua" }),
+        Dispatch.iteration_key("r", { "a.lua", "b.lua" }),
         "scope order does not matter"
     )
     lu.assertEquals(
-        Dispatch.iteration_key(nil, "r", {}),
-        Dispatch.iteration_key("main", "r", nil),
-        "nil scope and implementer are both total"
+        Dispatch.iteration_key("r", {}),
+        Dispatch.iteration_key("r", nil),
+        "a nil scope is the same as an empty scope"
     )
     lu.assertTrue(
-        Dispatch.iteration_key("main", "r", { "a.lua" }) ~= Dispatch.iteration_key("main", "r", { "b.lua" }),
+        Dispatch.iteration_key("r", { "a.lua" }) ~= Dispatch.iteration_key("r", { "b.lua" }),
         "a scope change keys separately"
     )
     lu.assertTrue(
-        Dispatch.iteration_key("impl", "r", { "a.lua" }) ~= Dispatch.iteration_key("main", "r", { "a.lua" }),
-        "a different implementer keys separately"
-    )
-    lu.assertTrue(
-        Dispatch.iteration_key("main", "other", { "a.lua" }) ~= Dispatch.iteration_key("main", "r", { "a.lua" }),
+        Dispatch.iteration_key("other", { "a.lua" }) ~= Dispatch.iteration_key("r", { "a.lua" }),
         "a different reviewer keys separately"
     )
 end
@@ -592,43 +504,38 @@ end
 -- ---------------------------------------------------------------------------
 
 function TestDispatch:test_background_error_rules()
-    local main = { name = "main", chain = {} }
-    local nested = { name = "impl", chain = { { name = "a", kind = "task" } } }
     -- allowed shape
-    lu.assertEquals(Dispatch.background_error(main, true, false), nil)
+    lu.assertEquals(Dispatch.background_error(true, false), nil)
     -- kill switch
-    lu.assertStrContains(Dispatch.background_error(main, false, false), "allow_background = false")
-    -- nested delegates stay synchronous (user decision, delegated-reach pricing)
-    lu.assertStrContains(Dispatch.background_error(nested, true, false), "main-only")
+    lu.assertStrContains(Dispatch.background_error(false, false), "allow_background = false")
     -- headless: no task UI to wake/notify
-    lu.assertStrContains(Dispatch.background_error(main, true, true), "task UI")
-    lu.assertStrContains(Dispatch.background_error(main, true, true), "synchronously")
+    lu.assertStrContains(Dispatch.background_error(true, true), "task UI")
+    lu.assertStrContains(Dispatch.background_error(true, true), "synchronously")
+    -- only an explicit false disables background
+    lu.assertEquals(Dispatch.background_error(nil, false), nil)
 end
 
 function TestDispatch:test_action_error_rules()
-    local main = { name = "main", chain = {} }
-    local nested = { name = "impl", chain = { { name = "a", kind = "task" } } }
-    lu.assertEquals(Dispatch.action_error({ action = "status" }, main), nil)
+    lu.assertEquals(Dispatch.action_error({ action = "status" }), nil)
+    lu.assertEquals(Dispatch.action_error({ action = "message", text = "hi" }), nil)
+    lu.assertEquals(Dispatch.action_error({ action = "stop" }), nil)
     lu.assertEquals(
-        Dispatch.action_error({ action = "status" }, nested),
+        Dispatch.action_error({ action = "stop", dispatch = "d-7" }),
         nil,
-        "status is a read-only query, allowed from any invoker"
+        "a dispatch id string is accepted"
     )
-    lu.assertEquals(Dispatch.action_error({ action = "message", text = "hi" }, main), nil)
-    lu.assertEquals(Dispatch.action_error({ action = "stop" }, main), nil)
-    lu.assertStrContains(Dispatch.action_error({ action = "message", text = "hi" }, nested), "main-only")
-    lu.assertStrContains(Dispatch.action_error({ action = "stop" }, nested), "main-only")
-    lu.assertStrContains(Dispatch.action_error({ action = "message" }, main), "needs text")
-    lu.assertStrContains(Dispatch.action_error({ action = "message", text = "" }, main), "needs text")
-    lu.assertStrContains(Dispatch.action_error({ action = "pause" }, main), "status")
-    lu.assertStrContains(Dispatch.action_error({ action = "stop", dispatch = 7 }, main), "dispatch id")
+    lu.assertStrContains(Dispatch.action_error({ action = "message" }), "needs text")
+    lu.assertStrContains(Dispatch.action_error({ action = "message", text = "" }), "needs text")
+    lu.assertStrContains(Dispatch.action_error({ action = "pause" }), "status")
+    lu.assertStrContains(Dispatch.action_error(nil), "status")
+    lu.assertStrContains(Dispatch.action_error({ action = "stop", dispatch = 7 }), "dispatch id")
     -- action must not be combined with dispatching fields
     lu.assertStrContains(
-        Dispatch.action_error({ action = "status", specialist = "r", brief = "b" }, main),
+        Dispatch.action_error({ action = "status", specialist = "r", brief = "b" }),
         "remove specialist"
     )
-    lu.assertStrContains(Dispatch.action_error({ action = "status", background = true }, main), "remove background")
-    lu.assertStrContains(Dispatch.action_error({ action = "status", targets = {} }, main), "remove targets")
+    lu.assertStrContains(Dispatch.action_error({ action = "status", background = true }), "remove background")
+    lu.assertStrContains(Dispatch.action_error({ action = "status", targets = {} }), "remove targets")
 end
 
 function TestDispatch:test_running_registry_lifecycle()
@@ -695,23 +602,20 @@ function TestDispatch:test_validate_background_target_refusals()
         return specs[name]
     end
     local ok1, err = pcall(function()
-        local main = { name = "main", chain = {} }
         -- unknown specialist
         local e = Dispatch.validate_background_target(
             "/tmp/x",
             { specialist = "nobody", brief = "b", claims = {}, scope = { files = {} } },
-            main,
             { used = 0 }
         )
         lu.assertStrContains(e, "unknown specialist")
-        -- cycle refusal surfaces synchronously
+        -- review-type specialist with a non-review kind surfaces synchronously
         e = Dispatch.validate_background_target(
             "/tmp/x",
-            { specialist = "r", brief = "b", claims = {}, scope = { files = {} } },
-            { name = "r", chain = {} },
+            { specialist = "r", brief = "b", kind = "task", claims = {}, scope = { files = {} } },
             { used = 0 }
         )
-        lu.assertStrContains(e, "cycle")
+        lu.assertStrContains(e, 'is a review-type specialist; only kind = "review" or a consult dispatch is valid')
         -- budget exhaustion via the throwaway counter
         local Config = require("specialist_subagents.config")
         local saved_budget = Config.per_turn_budget
@@ -719,7 +623,6 @@ function TestDispatch:test_validate_background_target_refusals()
         e = Dispatch.validate_background_target(
             "/tmp/x",
             { specialist = "r", brief = "b", claims = {}, scope = { files = {} } },
-            main,
             { used = 1 }
         )
         Config.per_turn_budget = saved_budget
@@ -728,7 +631,6 @@ function TestDispatch:test_validate_background_target_refusals()
         e = Dispatch.validate_background_target(
             "/tmp/x",
             { specialist = "r", brief = "b", kind = "review", claims = {}, scope = { files = {} } },
-            main,
             { used = 0 }
         )
         lu.assertEquals(e, nil)
@@ -739,7 +641,6 @@ function TestDispatch:test_validate_background_target_refusals()
         e = Dispatch.validate_background_target(
             "/tmp/x",
             { specialist = "impl", brief = "b", kind = "task", claims = { "src/**" }, scope = { files = {} } },
-            main,
             { used = 0 }
         )
         Config.strict_claims = saved_strict
@@ -901,9 +802,7 @@ end
 
 -- The per-run `call` tables. Pure. `background_call` seeds the background
 -- budget with the validation pass's refusal count (a target is never
--- counted twice) and carries the parent chat session id; `inherited_call`
--- propagates only `bg_session` from the parent call -- the nested budget
--- restarts at 0.
+-- counted twice) and carries the parent chat session id.
 function TestDispatch:test_background_call_carries_used_verbatim_and_the_bg_session()
     local refused = { { specialist = "a" }, { specialist = "b" }, { specialist = "c" } }
     local call = Dispatch.background_call("/proj", #refused, "sess-D9")
@@ -918,31 +817,13 @@ function TestDispatch:test_background_call_allows_a_nil_bg_session()
     lu.assertEquals(call.bg_session, nil)
 end
 
-function TestDispatch:test_inherited_call_inherits_bg_session_and_resets_the_budget()
-    local parent = Dispatch.background_call("/proj", 7, "sess-D1")
-    local call = Dispatch.inherited_call("/proj", parent)
-    lu.assertEquals(call, { cwd = "/proj", used = 0, bg_session = "sess-D1" })
-end
-
-function TestDispatch:test_inherited_call_without_a_parent_call_yields_no_bg_session()
-    local call = Dispatch.inherited_call("/proj", nil)
-    lu.assertEquals(call, { cwd = "/proj", used = 0 }, "no parent: nothing inherits, budget restarts")
-    -- a parent call without a bg_session contributes nothing either
-    local groundless = Dispatch.inherited_call("/proj", { cwd = "/proj", used = 9 })
-    lu.assertEquals(groundless, { cwd = "/proj", used = 0 })
-    -- malformed input, negative case: a non-table parent must not smuggle a
-    -- session id into the nested call
-    lu.assertEquals(Dispatch.inherited_call("/proj", "sess-D1"), { cwd = "/proj", used = 0 })
-end
-
 -- Headless refusal: no ctx session id, so there is no task UI to wake.
 function TestDispatch:test_handle_background_refuses_headless()
     local Config = require("specialist_subagents.config")
     lu.assertEquals(Config.allow_background, true, "precondition: the default kill switch allows background")
     local ctx = {}
-    local invoker = { name = "main", chain = {} }
     local target = { specialist = "r", brief = "b", claims = {}, scope = { files = {} } }
-    local text, is_error = Dispatch.handle_background(ctx, { target }, invoker, "/fake")
+    local text, is_error = Dispatch.handle_background(ctx, { target }, "/fake")
     lu.assertEquals(is_error, true)
     lu.assertStrContains(text, "background dispatches need the task UI")
     lu.assertEquals(Config.allow_background, true, "handle_background leaves the option alone")
@@ -955,7 +836,7 @@ function TestDispatch:test_handle_action_status_with_no_dispatch_in_flight()
             return "sess-no-match"
         end,
     }
-    local text, is_error = Dispatch.handle_action(ctx, { action = "status" }, { name = "main", chain = {} })
+    local text, is_error = Dispatch.handle_action(ctx, { action = "status" })
     lu.assertEquals(is_error, false)
     lu.assertStrContains(text, "No running specialist dispatches")
 end
@@ -992,11 +873,7 @@ function TestDispatch:test_handle_action_message_falls_back_to_task_notify()
             return "sess-fallback"
         end,
     }
-    local text, is_error = Dispatch.handle_action(
-        ctx,
-        { action = "message", dispatch = id, text = "ping" },
-        { name = "main", chain = {} }
-    )
+    local text, is_error = Dispatch.handle_action(ctx, { action = "message", dispatch = id, text = "ping" })
 
     lu.assertEquals(is_error, false)
     lu.assertStrContains(text, "send failed; queued via task notify")
@@ -1043,11 +920,7 @@ function TestDispatch:test_handle_action_message_fallback_refuses_a_foreign_task
             return "sess-foreign"
         end,
     }
-    local text, is_error = Dispatch.handle_action(
-        ctx,
-        { action = "message", dispatch = id, text = "ping" },
-        { name = "main", chain = {} }
-    )
+    local text, is_error = Dispatch.handle_action(ctx, { action = "message", dispatch = id, text = "ping" })
 
     lu.assertEquals(is_error, false)
     lu.assertStrContains(text, "refused")

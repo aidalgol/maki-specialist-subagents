@@ -7,7 +7,6 @@
 -- orchestrator delegates test authoring (kind = "task"), and the main
 -- session can invoke it with kind = "review" over test changes authored
 -- by someone else.
--- delegate.reviews lets it nested-delegate fresh specs to lua-code-reviewer.
 return {
     name = "test-engineer",
     type = "implementation",
@@ -16,7 +15,6 @@ return {
     model = { spec = "synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1214" },
     thinking = "xhigh",
     review = { files = { "spec/**" } },
-    delegate = { reviews = true },
     max_iterations = 3,
     skills = { "maki-plugin-dev" },
 }

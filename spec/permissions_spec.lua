@@ -4,8 +4,8 @@
 
 -- Permission relay pure core: scope signatures, session cache, decision
 -- mapping, prompt rendering, and caller attribution. The layer body itself
--- (UI prompt, slot install) needs the maki host and is covered by the live
--- verification checklist in CONTRIBUTING.md.
+-- (UI prompt, slot install) needs the maki host and is covered by the
+-- permission relay entry in the TESTING.md manual test list.
 
 local lu = require("luaunit")
 

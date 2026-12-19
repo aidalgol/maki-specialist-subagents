@@ -3,7 +3,7 @@
 -- SPDX-License-Identifier: MIT
 
 -- specialist-subagents: specialist subagents with harness-enforced
--- delegation workflows (nested delegation, budgets).
+-- delegation workflows (budgets).
 --
 -- Registers:
 --   delegate           (tool, main audience only) the delegation pipeline
@@ -119,7 +119,7 @@ local DELEGATE_SCHEMA = {
         action = {
             type = "string",
             enum = { "status", "message", "stop" },
-            description = 'Operate on in-flight dispatches instead of dispatching: "status" lists them with per-specialist state; "message" queues text to each matched specialist\'s live session (main-only, needs text); "stop" closes the matched live sessions so their prompts return as cancelled (main-only).',
+            description = 'Operate on in-flight dispatches instead of dispatching: "status" lists them with per-specialist state; "message" queues text to each matched specialist\'s live session (needs text); "stop" closes the matched live sessions so their prompts return as cancelled.',
         },
         dispatch = {
             type = "string",
@@ -137,7 +137,7 @@ local DELEGATE_SCHEMA = {
                 properties = {
                     specialist = { type = "string" },
                     brief = { type = "string" },
-                    kind = { type = "string", enum = { "review", "task" } },
+                    kind = { type = "string", enum = { "review", "task", "consult" } },
                     scope = {
                         type = "object",
                         properties = {
@@ -157,9 +157,9 @@ maki.api.register_tool({
     name = "delegate",
     description = [[Dispatch work to specialist subagents (defined in .maki/lua/specialists/ and ~/.config/maki/lua/specialists/). Scalar form: one specialist; list form: `targets` fans out in parallel and returns one aggregated report.
 
-Use it to delegate reviews of a change set (every review dispatch runs a fresh session), to delegate implementation tasks to implementation-type specialists, and — with kind = "consult" — to ask a specialist a question (main-only; no review contract, nothing recorded). Every dispatch runs a harness pipeline: cycle/depth policy, budgets, path claims, and a per-fan-out coverage audit.
+Use it to delegate reviews of a change set (every review dispatch runs a fresh session), to delegate implementation tasks to implementation-type specialists, and — with kind = "consult" — to ask a specialist a question (main-only; no review contract, nothing recorded). Every dispatch runs a harness pipeline: policy, budgets, path claims, and a per-fan-out coverage audit.
 
-Task dispatches are main-only: cross-discipline routing (which specialist changes which files) is yours; nested dispatches are reviews of the invoker's own work.
+Specialists never dispatch: they have no delegate tool. Cross-discipline routing, follow-up implementation, and review dispatches are your job; a specialist reports out-of-scope gaps in its summary.
 
 Prefer one `targets` call over several sequential ones when several independent specialists apply. For long fan-outs, `background = true` returns a receipt immediately and delivers the aggregate report as a message when done — do not re-dispatch in the meantime; `action` ("status"/"message"/"stop") queries or reaches the specialists of in-flight dispatches.]],
     schema = DELEGATE_SCHEMA,
@@ -192,7 +192,7 @@ Prefer one `targets` call over several sequential ones when several independent 
         return buf
     end,
     handler = function(input, ctx)
-        local out, is_err = Dispatch.handle(ctx, input, { name = "main", chain = {} })
+        local out, is_err = Dispatch.handle(ctx, input)
         return { llm_output = out, is_error = is_err, format = "plain" }
     end,
 })
@@ -236,9 +236,9 @@ maki.api.register_prompt_hint({
             "- Delegate reviews before declaring work complete; run independent specialists in one `targets` call.",
             "- Resolve a report's UNCOVERED lines (changed files no dispatched scope covered) before declaring a review pass.",
             "- Review verdicts: all three canonical verdicts count as parsed review coverage; a missing or unknown verdict counts as nothing. Completion requires complete coverage and a verdict that satisfies the verdict condition: only `approve` and `approve-with-suggestions` satisfy the completion gate (once coverage is complete). `request-changes` leaves blocking findings unresolved; fix the blocking findings and rerun the review. Report remaining findings to the user instead of fixing them or rerunning the review.",
-            "- Fix<->re-review rounds are capped per specialist and scope; change the content or accept the findings instead of re-dispatching.",
+            "- Fix<->re-review rounds are capped per reviewer and scope; change the content or accept the findings instead of re-dispatching.",
             "- Task dispatches to implementation specialists record path claims; overlapping claims warn (or refuse under strict_claims). Overlap within the same dispatch to the same specialist is exempt — the caller routed it deliberately.",
-            "- Cross-discipline routing is yours: fan out to several specialists in one `targets` call instead of having one specialist dispatch another. Nested delegation is review-only (an implementer may have its own changes reviewed); a specialist that finds work outside its brief reports it back for you to route.",
+            "- Specialists never dispatch: they have no delegate tool. A specialist that finds work outside its brief reports the gap in its summary (what needs doing, where, and why it is outside the brief); you route the follow-up.",
             '- Long fan-outs can run in the background: background = true returns a receipt immediately and the aggregate report arrives as a message — do not re-dispatch. action = "status"/"message"/"stop" operates on in-flight dispatches.',
             '- To review explicit working-tree content (e.g. a clean tree), use scope.basis = "files" with explicit paths/globs instead of filtering changed files.',
             '- When you need judgement rather than a diff review, consult instead of dispatching a review: kind = "consult" asks a specialist a question (main-only; no review contract, nothing recorded).',

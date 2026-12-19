@@ -7,10 +7,10 @@ SPDX-License-Identifier: MIT
 # Maki `specialist-subagents`
 
 Maki plugin for defining custom specialist subagents with delegation workflows
-built into the harness: a two-type specialist system, nested delegation, and
-budgets that bound the cost of deep delegation trees. Every review dispatch
-runs a fresh specialist session. It is inspired by the generic agent
-definitions in other coding agents such as OpenCode.
+built into the harness: a two-type specialist system, and budgets that bound
+the cost of delegation. Every review dispatch runs a fresh specialist session.
+It is inspired by the generic agent definitions in other coding agents such
+as OpenCode.
 
 ## What the plugin provides
 
@@ -54,8 +54,6 @@ flowchart TD
     dl -- "scalar dispatch" --> impl
     dl -- "background = true" --> rcpt
     rcpt -. "aggregated report arrives later as a message" .-> main
-
-    impl -- "nested review: fix and re-review" --> rev
 
     rev -- "review verdicts" --> rep
     impl -- "task results" --> rep
@@ -144,20 +142,6 @@ return {
 }
 ```
 
-One additional field that is valid only when `type = "implementation"`.
-
-```lua
-return {
-  -- ...
-
-  -- Allow the specialist to have any reviewer specialist review its own
-  -- changes. Nested delegation exists for this fix<->re-review loop;
-  -- cross-discipline routing is the main agent's job, so `kind = "task"`
-  -- dispatches from a nested session are refused.
-  delegate = { reviews = true },
-}
-```
-
 An invalid definition prevents the plugin from loading: Maki logs an error
 naming each broken file, with a reason. Rather than leaving you to discover
 mid-session that specialists you expected would never run, the error tells you
@@ -194,15 +178,14 @@ remove any tools via the specialist table field `tools.except`.
 #### Implementation
 
 When `type = "implementation"`, the specialist has the full `general_sub`
-toolset, minus interactive tools, plus a nested review-delegation local tool
-when `delegate.reviews` is set (`kind = "task"` is main-only). Two classes of
-tool are always excluded, because maki prices either at permissions this
-plugin does not hold:
+toolset, minus interactive tools. Three classes of tool are always excluded:
 
 - Over-cost containers: `batch`, `code_execution`, and `task`.
 - Capability-less built-ins: `skill`, `todo_write`, `memory`, `view_image`,
   `task_stop`, and `task_message` declare no capability, which prices the
   session at every permission except `agent` (more than the plugin's grants).
+- Dispatch tools: `delegate` is the orchestrator's tool; specialists never
+  dispatch.
 
 A capability-less tool never stops a session from running: when maki refuses
 to open a session because of a refused tool, the builder retries without it
@@ -225,18 +208,16 @@ model's next turn reads it without the user doing anything.
 Do not re-dispatch while a background dispatch runs: every review dispatch
 runs a fresh specialist session, so a repeated dispatch spends another one.
 
-Background dispatches are main-only: a nested delegate's call must stay
-synchronous so its result reaches the specialist's own report. They are disabled
-when `allow_background = false`. They are also refused without a task UI (for
-example, under `maki -p`), which has no session to wake; the error says to
-dispatch synchronously.
+Background dispatches are main-only. They are disabled when `allow_background =
+false`. They are also refused without a task UI (for example, under `maki -p`),
+which has no session to wake; the error says to dispatch synchronously.
 
 While a dispatch runs, `action` operates on its specialists instead of
 dispatching new work:
 
 | `action`  | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`  | List the in-flight dispatches from this session: ids, elapsed time, and per-specialist state. Read-only, allowed from any invoker.                                                                                                                                                                                                                                                                                                                                            |
+| `status`  | List the in-flight dispatches from this session: ids, elapsed time, and per-specialist state. Read-only.                                                                                                                                                                                                                                                                                                                                                                     |
 | `message` | Queue `text` to each matched specialist's live session via `Session:send`; it lands at the sub's next turn boundary as an interrupt from its parent. If that send fails while the specialist's task is still live, the text is retried through `maki.session.notify`'s `task` path instead, and the result row says which path delivered. Either way, a compaction is queued (reason `requested`) on the specialist session so its continued run has context room. Main-only. |
 | `stop`    | Close each matched live session, so its blocked prompt returns as cancelled and the normal failure path releases claims. Main-only.                                                                                                                                                                                                                                                                                                                                                                               |
 
@@ -435,8 +416,7 @@ goes through maki's native `bash` tool and its permission machinery.
 require("specialist_subagents").setup({
   max_active = 6,          -- concurrent specialist sessions
   per_turn_budget = 16,    -- delegations per tool call (every target counts)
-  review_max_depth = 2,    -- nested review depth cap
-  iteration_cap = 3,       -- fix<->re-review rounds per (implementer, reviewer, scope)
+  iteration_cap = 3,       -- fix<->re-review rounds per reviewer and scope
   iteration_ttl = 3600,    -- reset a review loop's iteration count after this many
                            -- seconds of inactivity
   strict_claims = false,   -- reject overlapping path claims instead of warning
