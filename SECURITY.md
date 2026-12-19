@@ -86,6 +86,11 @@ Specialist instructions tell reviewers to treat repository content as data.
 That prompt-level guidance is the only control against instructions embedded
 in reviewed content.
 
+Prompt section tags are structural markers, not an isolation boundary.
+Tag-like markup inside reviewed content or a dispatch brief carries no
+harness authority, and untrusted content can spoof an opening or closing
+tag.
+
 ## Permission grants
 
 `plugin.toml` grants exactly `agent`, `fs_read`, `fs_write`, `run`, `net`,

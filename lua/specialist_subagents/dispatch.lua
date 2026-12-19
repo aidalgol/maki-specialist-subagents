@@ -926,11 +926,9 @@ local function run_target_body(ctx, target, call, result)
         M.running_attach(target._dispatch.id, target._dispatch.idx, sess, task_id, kind)
     end
 
-    -- brief: self-contained task + (reviews) changed files + diff
-    local brief = table.concat({
-        string.format("%s dispatch:", kind),
-        target.brief,
-    }, "\n\n")
+    -- Build the dispatch prompt from the tagged brief, adding the scope file
+    -- list and diff text for reviews.
+    local scope_text, diff_text
     if kind == "review" then
         local paths, more = Report.render_scope_files(result.scope_files)
         local lines = {}
@@ -940,11 +938,12 @@ local function run_target_body(ctx, target, call, result)
         if more ~= "" then
             lines[#lines + 1] = more
         end
-        brief = brief .. "\n\nFiles in review scope:\n" .. table.concat(lines, "\n")
+        scope_text = table.concat(lines, "\n")
         if snap.diff_text and #snap.diff_text > 0 then
-            brief = brief .. "\n\nCurrent diff:\n" .. snap.diff_text
+            diff_text = snap.diff_text
         end
     end
+    local brief = SB.brief_prompt(kind, target.brief, scope_text, diff_text)
 
     -- prompt: close on every path; the slot is held for the session lifetime
     local res, prompt_err
