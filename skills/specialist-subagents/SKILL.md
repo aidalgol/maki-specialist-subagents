@@ -44,16 +44,17 @@ project-local definition wins and Maki logs a discovery warning.
 
 Each specialist is two files. The directory is the same for both types.
 
-| Files            | Location                           | Naming rule                                                       |
-| ---------------- | ---------------------------------- | ----------------------------------------------------------------- |
-| Lua definition   | `.maki/lua/specialists/<stem>.lua` | The stem must be a valid require path: `^[A-Za-z_][A-Za-z0-9_]*$` |
-| Instruction file | `.maki/specialists/<name>.md`      | Free-form; the `instructions` field points to it                  |
+| Files            | Location                           | Naming rule                                                                    |
+| ---------------- | ---------------------------------- | ------------------------------------------------------------------------------ |
+| Lua definition   | `.maki/lua/specialists/<stem>.lua` | The stem must be a valid require path: `^[A-Za-z_][A-Za-z0-9_]*$`              |
+| Instruction file | `.maki/specialists/<name>.md`      | Required; the `instructions` field only chooses its name (default `<name>.md`) |
 
 The instruction file defaults to `<name>.md` — the specialist's `name`, not
 the module stem. For example, a module `test_engineer.lua` with
 `name = "test-engineer"` defaults to `test-engineer.md`. Instruction files
 resolve against the project `.maki/specialists/` directory first, then the
-global one.
+global one. The file is required: dispatch fails when it is missing or
+empty.
 
 ## Definition schema
 
@@ -159,9 +160,10 @@ saves debugging time:
    ignored fields. These appear under "Discovery warnings" in the
    `/specialists` command output and in the delegation guidance shown to the
    main agent. Nothing is written to the log.
-3. **Dispatch-time environment problems.** A missing instruction file or a
-   skill that cannot be found is logged at dispatch time only. A specialist
-   can run without its intended instructions if nobody checks the log.
+3. **Dispatch-time environment problems.** A missing or empty instruction
+   file fails the dispatch: the target returns an error and no session opens.
+   A skill that cannot be found is only logged, and the specialist runs
+   without it.
 
 After writing or changing a definition, verify it. See the checklist at the
 end of this skill.
@@ -170,27 +172,32 @@ end of this skill.
 
 A specialist's prompt is built from the definition fields, the instruction
 file, the project's AGENTS.md files (unless `omit_agents_md = true`), and any
-skills named in the definition's `skills` field. Nothing else is injected. A
-specialist has read tools and can open the project's README or other docs,
-but nothing tells it they exist. Spell out what the specialist must know by
-naming the project's documentation and directing the specialist to the
-sections that govern its work. Cover the following areas:
+skills named in the definition's `skills` field. Nothing else is injected.
+The instruction file is required and defines the specialist's role and scope;
+dispatch fails when it is missing or empty. A specialist has read tools and
+can open the project's README or other docs, but nothing tells it they exist.
+Spell out what the specialist must know by naming the project's documentation
+and directing the specialist to the sections that govern its work. Cover the
+following role-specific areas:
 
 - **Role.** One short paragraph: what this specialist is and what it owns.
 - **Scope.** What to check, and what is out of scope. For reviewers, keep the
   globs in `review.files` consistent with the scope you describe here.
-- **Report format.** Say what a report must contain. Review reports get a
-  harness-injected machine-readable tail: `SUMMARY:`, grouped `FINDINGS:`
-  (`BLOCKING:`, `HIGH:`, `MEDIUM:`, `LOW:`, `NIT:` with `B1.`, `H1.`, `M1.`,
-  `L1.`, `N1.` IDs), and one of three verdicts (`approve`,
-  `approve-with-suggestions`, `request-changes`). Do not repeat that contract
-  in the instruction file; the harness computes coverage and prints the
-  coverage table and any `UNCOVERED` lines.
+- **Role-specific review guidance (optional).** What to flag or not flag, and
+  how the generic severity anchors apply in this role, for example, which
+  domain failures are blocking. This guidance refines the generic anchors; it
+  does not replace them.
 - **Style.** Imperative and concise. Specialists are workers, not conversationalists.
 
+The dispatch contract already supplies the review method, including the
+rule that findings cite their source location, the machine-readable report
+tail, the severity anchors, and the verdict mapping.
+Do not repeat them in the instruction file, and do not add a
+`## How to review` section.
+
 Project rules stay in project documentation. Define the agent-specific
-behaviour — role, scope, what to flag, what the report must contain — but
-do not duplicate the project's rules and conventions from its README,
+behaviour — role, scope, what to flag, and any role-specific report content —
+but do not duplicate the project's rules and conventions from its README,
 CONTRIBUTING, or style guide into the instruction file. Name where they
 live and let the specialist read them. When a specialist needs information
 the project documents nowhere, put that information into the project's
@@ -258,7 +265,8 @@ After writing or changing a specialist definition:
 1. `/reload` — pick up the new files.
 2. `/specialists` — confirm the specialist appears in the catalog and that
    no discovery warnings name it.
-3. Check the maki log for dispatch-time warnings (missing instruction file,
-   missing skill).
+3. Check the Maki log for dispatch-time warnings about missing skills. A
+   missing or empty instruction file is not a log warning: the dispatch fails
+   with an error naming the file.
 4. Run one real dispatch and read the report: does the specialist behave as
    its instruction file describes?

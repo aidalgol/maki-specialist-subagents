@@ -943,7 +943,7 @@ local function run_target_body(ctx, target, call, result)
             diff_text = snap.diff_text
         end
     end
-    local brief = SB.brief_prompt(kind, target.brief, scope_text, diff_text)
+    local brief = SB.dispatch_brief(kind, target.brief, scope_text, diff_text)
 
     -- prompt: close on every path; the slot is held for the session lifetime
     local res, prompt_err

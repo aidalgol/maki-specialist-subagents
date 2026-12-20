@@ -44,7 +44,8 @@ project-local `.maki/` directory or the user's global Maki config directory.
 The basename of the Lua module must be a valid require path, but nothing
 restricts the markdown file. For example, `test_engineer.lua` +
 `test-engineer.md` would be valid; `test-engineer.lua` + `test-engineer.md`
-would not.
+would not. The instruction file defines the specialist's role and scope,
+and dispatch fails if it is missing or empty.
 
 ```lua
 -- .maki/lua/specialists/scss_reviewer.lua
@@ -59,7 +60,8 @@ return {
   -- Required. Brief description of the specialist's role.
   description = "Reviews SCSS for selector hygiene, BEM compliance, and dead styles.",
 
-  -- Optional. Name of the instructions file. Defaults to "<name>.md" if not specified.
+  -- Optional. Name of the instruction file. The name is optional; the file
+  -- is required. Defaults to "<name>.md" if not specified.
   instructions = "scss-reviewer.md",
 
   -- Optional. Specifies a model tier or exact model. Defaults to the parent
@@ -124,10 +126,9 @@ become discovery warnings. `/specialists` lists them under "Discovery warnings",
 and the delegation guidance shown to the main agent includes them. Nothing is
 written to the log.
 
-At dispatch time, problems with a specialist's environment are logged, such as
-a requested skill or instruction file that cannot be found. These surface only
-in the log, so a specialist can run without its intended instructions if you do
-not check.
+At dispatch time, a missing or empty instruction file fails the dispatch: the
+target reports an error and no specialist session opens. A requested skill
+that cannot be found is only logged, and the specialist runs without it.
 
 Because the global specialist definitions are always read, a broken
 global specialist disables the plugin in every project.

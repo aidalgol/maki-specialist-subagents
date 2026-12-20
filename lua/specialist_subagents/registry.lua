@@ -228,10 +228,12 @@ function M.get(cwd, name)
     return catalog[name], nil, warnings
 end
 
--- Read a specialist's instruction body file: `spec.instructions` (default
--- "<name>.md") looked up in the project root first, then the global
--- root. Returns (body, nil, path), or (nil, error) when neither root
--- has the file.
+-- Read a specialist's required instruction file into a body string:
+-- `spec.instructions` (default "<name>.md") looked up in the project root
+-- first, then the global root. Returns (body, nil, path), or (nil, error)
+-- when neither root has the file or a read fails for a reason other than a
+-- missing file. Dispatch fails when the body is missing; the caller rejects
+-- an empty file.
 function M.read_body(cwd, spec)
     local roots, roots_err = M.roots(cwd)
     if not roots then
@@ -240,16 +242,23 @@ function M.read_body(cwd, spec)
     local fname = spec.instructions or (spec.name .. ".md")
     for _, root in ipairs({ roots.project.bodies, roots.global.bodies }) do
         local path = maki.fs.joinpath(root, fname)
-        local ok, text = pcall(function()
+        local ok, text, rerr = pcall(function()
             return maki.fs.read(path)
         end)
         if ok and type(text) == "string" then
             return text, nil, path
         end
+        -- A missing file falls through to the next root. Any other read
+        -- failure is real: report it instead of misreporting the file as
+        -- absent, and do not silently substitute the other root's file.
+        local err = ok and rerr or text
+        if err ~= nil and not M.read_error_is_missing(err) then
+            return nil, string.format("cannot read instruction file %s: %s", path, tostring(err))
+        end
     end
     return nil,
         string.format(
-            "instruction body %q not found (looked in %s and %s)",
+            "required instruction file %q not found (looked in %s and %s)",
             fname,
             roots.project.bodies,
             roots.global.bodies

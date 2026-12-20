@@ -3,7 +3,7 @@
 -- SPDX-License-Identifier: MIT
 
 -- Registry pure core: discovery. discover() is host-bound at runtime; here
--- it runs against a documented maki stub (in-memory fs, env, uv, log) so its
+-- it runs against a documented Maki stub (in-memory fs, env, uv, log) so its
 -- documented contract is unit-tested: healthy merges and project-wins
 -- duplicates, broken and warn-only definitions, the scan-failure branches
 -- (fail closed, missing root), plus Registry.get, read_body and summarize.
@@ -18,7 +18,7 @@ local Registry = require("specialist_subagents.registry")
 local FakeFs = require("fake_fs")
 local normalize, joinpath = FakeFs.normalize, FakeFs.joinpath
 
--- A fake host layout. The stub provides only documented maki behavior:
+-- A fake host layout. The stub provides only documented Maki behavior:
 -- fallible calls return (nil, err) pairs ("Fallible operations return
 -- (value, err) pairs and never throw"); fs.glob returns absolute paths
 -- under opts.path.
@@ -353,6 +353,30 @@ function TestRegistry:test_read_body_project_wins_then_global_falls_back_then_mi
         lu.assertStrContains(merr, "not found")
         lu.assertStrContains(merr, PROJECT_BODIES)
         lu.assertStrContains(merr, GLOBAL_BODIES)
+    end)
+end
+
+-- A non-missing read failure is reported and does not fall back to the
+-- global root's body.
+function TestRegistry:test_read_body_non_missing_read_failure_does_not_fall_back_to_global()
+    local fname = "shared.md"
+    local project_body = PROJECT_BODIES .. "/" .. fname
+    local global_body = GLOBAL_BODIES .. "/" .. fname
+    local files = { [global_body] = "GLOBAL BODY" }
+    with_host(files, nil, function()
+        local original_read = maki.fs.read
+        maki.fs.read = function(path)
+            if path == project_body then
+                return nil, "Permission denied (os error 13)"
+            end
+            return original_read(path)
+        end
+        local text, err = Registry.read_body(CWD, { name = "shared" })
+        lu.assertNil(text, "no body is returned when the project read fails")
+        lu.assertStrContains(err, "cannot read instruction file")
+        lu.assertStrContains(err, project_body)
+        lu.assertStrContains(err, "Permission denied")
+        lu.assertNotStrContains(err, "not found")
     end)
 end
 

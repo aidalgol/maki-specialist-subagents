@@ -82,9 +82,10 @@ same way as the user's global configuration.
 
 Reviewed files are model input. Maki already loads repository instructions,
 skills, and plugins, so this plugin cannot provide a repository sandbox.
-Specialist instructions tell reviewers to treat repository content as data.
-That prompt-level guidance is the only control against instructions embedded
-in reviewed content.
+The dispatch contract tells every specialist to treat repository content as
+data, so the guidance does not depend on the instruction file. That
+prompt-level guidance is the only control against instructions embedded in
+reviewed content.
 
 Prompt section tags are structural markers, not an isolation boundary.
 Tag-like markup inside reviewed content or a dispatch brief carries no
