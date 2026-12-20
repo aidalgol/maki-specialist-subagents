@@ -33,37 +33,6 @@ agent to hand off parts of the task to a specialist, for example:
 > options. Consult the ux-designer specialist when drafting your plan. Have the
 > test-engineer specialist review your draft plan and propose a test plan.
 
-A dispatch flows from your session through the specialist sessions and
-returns as one aggregated report:
-
-```mermaid
-flowchart TD
-    you["You (chat UI)"]
-    main["Main agent session"]
-    dl["delegate dispatch"]
-    impl["Implementation specialist sub session"]
-    rev["Review specialist sub sessions (parallel)"]
-    rep["Aggregated report: verdicts, costs, coverage table"]
-    rcpt["Receipt with the dispatch id"]
-    relay["Permission relay window"]
-
-    you --> main
-
-    main -- "task or review" --> dl
-    dl -- "targets fan-out" --> rev
-    dl -- "scalar dispatch" --> impl
-    dl -- "background = true" --> rcpt
-    rcpt -. "aggregated report arrives later as a message" .-> main
-
-    rev -- "review verdicts" --> rep
-    impl -- "task results" --> rep
-    rep --> main
-
-    impl -- "permission prompt" --> relay
-    rev -- "permission prompt" --> relay
-    relay --> you
-```
-
 ## Specialist definitions
 
 A specialist is defined by a Lua module and a markdown instruction file, located under either the
