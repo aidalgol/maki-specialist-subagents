@@ -1016,56 +1016,113 @@ function TestReport:test_ranks_returns_canonical_rank_entries_in_output_order_as
     lu.assertFalse(rawequal(ranks[1], again[1]), "each call returns fresh entry tables")
 end
 
-function TestReport:test_reporting_guidance_lists_severity_labels_in_order_and_rules()
+function TestReport:test_reporting_guidance_lists_shared_rules()
     local g = Report.reporting_guidance()
-    lu.assertStrContains(g, "(BLOCKING, HIGH, MEDIUM, LOW, and NIT)")
-    local previous = 0
-    for _, label in ipairs({ "BLOCKING", "HIGH", "MEDIUM", "LOW", "NIT" }) do
-        local pos = g:find(label, 1, true)
-        lu.assertNotNil(pos, "expected severity label: " .. label)
-        lu.assertTrue(pos > previous, "severity label out of order: " .. label)
-        previous = pos
-    end
-    lu.assertStrContains(g, "Report review findings per specialist: name the specialist")
-    lu.assertStrContains(g, "group its remaining findings by severity")
-    local ranks = Report.ranks()
-    lu.assertStrContains(g, string.format("ID (such as %s1. or %s1.)", ranks[1].prefix, ranks[2].prefix))
-    lu.assertStrContains(g, "`file:line`")
-    lu.assertStrContains(g, "and text")
-    lu.assertStrContains(g, "State which findings you fixed and which remain")
+    lu.assertStrContains(
+        g,
+        "Report review findings per specialist: replace `specialist-name` with the specialist's name"
+    )
+    lu.assertStrContains(g, "report only remaining findings")
+    lu.assertStrContains(g, "state separately which findings you fixed")
+    lu.assertStrContains(g, "keep each finding's ID, cited location (`file:line`), and text in its bullet")
+    lu.assertStrContains(g, "omit a severity section when it has no findings")
     lu.assertStrContains(g, "Keep the verdict unchanged")
-    lu.assertStrContains(g, "the prose label always follows the report's canonical verdict")
+    lu.assertStrContains(g, "the heading always follows the report's canonical verdict")
     lu.assertStrContains(g, "only the count of remaining findings changes")
     lu.assertStrContains(
         g,
-        "A missing or unknown verdict has no prose label; report it as unparsed verdict, and it satisfies no gate."
+        "A missing or unknown verdict has no heading; report it as unparsed verdict, and it satisfies no gate."
     )
 end
 
--- Each canonical verdict renders as user-facing prose in canonical order: an
--- em dash separates the verdict state from its bold label, and the guidance
--- asks the orchestrator for prose instead of the machine-facing kebab-case
--- token.
-function TestReport:test_reporting_guidance_renders_verdict_prose_in_canonical_order()
+-- Each canonical verdict renders as a full report form in canonical order:
+-- the request-changes, approve-with-suggestions, and approve headings follow
+-- the verdict conditions, and each form shows only its own severity sections.
+-- `…` is the literal ellipsis placeholder in the example bullets.
+function TestReport:test_reporting_guidance_renders_report_forms_in_canonical_order()
     local g = Report.reporting_guidance()
-    lu.assertStrContains(g, "using prose rather than the kebab-case token from the report")
-    local mappings = {
-        "`approve` -> No findings — **Approve**",
-        "`approve-with-suggestions` -> Remaining findings: X — **Approve with suggestions**",
-        "`request-changes` -> Blocking issues found — **Request Changes**",
-    }
-    local previous = 0
-    for _, mapping in ipairs(mappings) do
-        local pos = g:find(mapping, 1, true)
-        lu.assertNotNil(pos, "expected verdict mapping: " .. mapping)
-        lu.assertTrue(pos > previous, "verdict mapping out of canonical order: " .. mapping)
-        previous = pos
+
+    local rc_condition =
+        "When there are blocking findings and you are not auto-fixing them (the verdict is `request-changes`), report:"
+    local aws_condition =
+        "When there are no blocking findings and at least one non-blocking finding (the verdict is `approve-with-suggestions`), report:"
+    local approve_condition = "When there are no findings (the verdict is `approve`), report:"
+
+    local rc_start = g:find(rc_condition, 1, true)
+    lu.assertNotNil(rc_start, "expected request-changes condition")
+    local aws_start = g:find(aws_condition, 1, true)
+    lu.assertNotNil(aws_start, "expected approve-with-suggestions condition")
+    local approve_start = g:find(approve_condition, 1, true)
+    lu.assertNotNil(approve_start, "expected approve condition")
+    lu.assertTrue(rc_start < aws_start, "verdict conditions out of order")
+    lu.assertTrue(aws_start < approve_start, "verdict conditions out of order")
+
+    local rc_form = g:sub(rc_start, aws_start - 1)
+    local rc_heading = "# `specialist-name` — **Request Changes**"
+    lu.assertStrContains(rc_form, rc_heading)
+    lu.assertStrContains(rc_form, "Blocking issues found!")
+    local rc_previous = 0
+    for _, header in ipairs({ "## BLOCKING", "## HIGH", "## MEDIUM", "## LOW", "## NIT" }) do
+        local pos = rc_form:find(header, 1, true)
+        lu.assertNotNil(pos, "expected request-changes section: " .. header)
+        lu.assertTrue(pos > rc_previous, "request-changes section out of order: " .. header)
+        rc_previous = pos
     end
+    for _, rank in ipairs(Report.ranks()) do
+        lu.assertStrContains(
+            rc_form,
+            string.format("## %s\n- %s1. …\n- %s2. …", rank.header, rank.prefix, rank.prefix),
+            false,
+            "expected bullets for " .. rank.header
+        )
+    end
+    lu.assertStrContains(rc_form, "- B1. …")
+    lu.assertStrContains(rc_form, "- B2. …")
+
+    local aws_form = g:sub(aws_start, approve_start - 1)
+    local aws_heading = "# `specialist-name` — **Approve with suggestions**"
+    lu.assertStrContains(aws_form, aws_heading)
     lu.assertStrContains(
-        g,
-        "`approve-with-suggestions` -> Remaining findings: X — **Approve with suggestions**"
-            .. " (X is the number of findings that remain)"
+        aws_form,
+        aws_heading .. "\nN non-blocking findings.\n`N` is the total number of findings across all severities."
     )
+    lu.assertNotStrContains(aws_form, "## BLOCKING")
+    local aws_previous = aws_form:find(aws_heading, 1, true)
+    for _, header in ipairs({ "## HIGH", "## MEDIUM", "## LOW", "## NIT" }) do
+        local pos = aws_form:find(header, 1, true)
+        lu.assertNotNil(pos, "expected approve-with-suggestions section: " .. header)
+        lu.assertTrue(pos > aws_previous, "approve-with-suggestions section out of order: " .. header)
+        aws_previous = pos
+    end
+    local ranks = Report.ranks()
+    for _, rank in ipairs(ranks) do
+        if rank.severity ~= "blocking" then
+            lu.assertStrContains(
+                aws_form,
+                string.format("## %s\n- %s1. …\n- %s2. …", rank.header, rank.prefix, rank.prefix),
+                false,
+                "expected bullets for " .. rank.header
+            )
+        end
+    end
+
+    local approve_heading = "# `specialist-name` — **Approve**"
+    local approve_form_start = g:find(approve_heading, 1, true)
+    lu.assertNotNil(approve_form_start, "expected approve heading")
+    local closing_start = g:find("Keep the verdict unchanged:", approve_form_start, true)
+    lu.assertNotNil(closing_start, "expected closing invariant paragraph")
+    local approve_form = g:sub(approve_form_start, closing_start - 1)
+    lu.assertStrContains(approve_form, approve_heading .. "\nNo findings.")
+    lu.assertNotStrContains(approve_form, "\n## ")
+    for _, rank in ipairs(ranks) do
+        lu.assertNotStrContains(approve_form, string.format("- %s1. …", rank.prefix))
+    end
+
+    local rc_pos = g:find(rc_heading, 1, true)
+    local aws_pos = g:find(aws_heading, 1, true)
+    local approve_pos = g:find(approve_heading, 1, true)
+    lu.assertTrue(rc_pos < aws_pos, "verdict headings out of canonical order")
+    lu.assertTrue(aws_pos < approve_pos, "verdict headings out of canonical order")
 end
 
 function TestReport:test_reporting_footer_empty_and_non_review_results_are_empty()

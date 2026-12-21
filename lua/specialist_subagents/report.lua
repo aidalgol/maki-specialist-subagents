@@ -27,6 +27,14 @@ local KNOWN_VERDICTS = {
     ["changes requested"] = "request-changes",
 }
 
+-- The canonical verdict tokens, derived from the alias map's values. Every
+-- canonical verdict needs exactly one user-facing report form; the check below
+-- keeps the two lists from drifting apart.
+local CANONICAL_VERDICTS = {}
+for _, verdict in pairs(KNOWN_VERDICTS) do
+    CANONICAL_VERDICTS[verdict] = true
+end
+
 -- Multi-word aliases, longest first, so trailing prose after an alias never
 -- collapses a longer verdict to a shorter prefix (for example,
 -- `approve with suggestions` must not fall back to `approve`).
@@ -59,14 +67,87 @@ for _, rank in ipairs(RANKS) do
     PREFIX_BY_RANK[rank.severity] = rank.prefix
 end
 
--- User-facing prose for each canonical verdict, in canonical order. The
--- orchestrator renders specialist verdicts from this mapping; machine-facing
--- output keeps the kebab-case tokens.
-local VERDICT_PROSE = {
-    { verdict = "approve", text = "No findings — **Approve**" },
-    { verdict = "approve-with-suggestions", text = "Remaining findings: X — **Approve with suggestions**" },
-    { verdict = "request-changes", text = "Blocking issues found — **Request Changes**" },
+-- User-facing report forms for the canonical verdicts, in the order the
+-- orchestrator reports them. Each form carries a verdict token, a bold heading
+-- label, a summary line, an optional note that follows the summary, the
+-- condition that introduces it, and an `include` predicate that selects the
+-- RANKS severities for its sections; machine-facing output keeps the
+-- kebab-case tokens.
+local REPORT_FORMS = {
+    {
+        verdict = "request-changes",
+        heading = "Request Changes",
+        summary = "Blocking issues found!",
+        condition = "When there are blocking findings and you are not auto-fixing them",
+        include = function()
+            return true
+        end,
+    },
+    {
+        verdict = "approve-with-suggestions",
+        heading = "Approve with suggestions",
+        summary = "N non-blocking findings.",
+        note = "`N` is the total number of findings across all severities.",
+        condition = "When there are no blocking findings and at least one non-blocking finding",
+        include = function(rank)
+            return rank.severity ~= "blocking"
+        end,
+    },
+    {
+        verdict = "approve",
+        heading = "Approve",
+        summary = "No findings.",
+        condition = "When there are no findings",
+        include = function()
+            return false
+        end,
+    },
 }
+
+-- Load-time invariant: the forms and the canonical verdict set must cover each
+-- other exactly, so adding a canonical verdict without a report form (or a form
+-- for an unknown verdict) fails where the module loads instead of silently
+-- dropping the verdict from the reporting guidance.
+do
+    local seen = {}
+    for _, form in ipairs(REPORT_FORMS) do
+        if not CANONICAL_VERDICTS[form.verdict] then
+            error("report form names an unknown verdict: " .. tostring(form.verdict))
+        end
+        if seen[form.verdict] then
+            error("duplicate report form for verdict: " .. form.verdict)
+        end
+        seen[form.verdict] = true
+    end
+    for verdict in pairs(CANONICAL_VERDICTS) do
+        if not seen[verdict] then
+            error("missing report form for canonical verdict: " .. verdict)
+        end
+    end
+end
+
+-- Renders one report form: the heading, summary line, an optional note, and
+-- two example bullets per included severity section. The form's `include`
+-- predicate selects sections, and the renderer iterates RANKS, so severity
+-- order, `##` headers, and ID prefixes keep one source of truth.
+local function render_report_form(form)
+    local out = {
+        "# `specialist-name` — **" .. form.heading .. "**",
+        form.summary,
+    }
+    if form.note then
+        out[#out + 1] = form.note
+    end
+    for _, rank in ipairs(RANKS) do
+        if form.include(rank) then
+            out[#out + 1] = ""
+            out[#out + 1] = "## " .. rank.header
+            out[#out + 1] = string.format("- %s1. …", rank.prefix)
+            out[#out + 1] = string.format("- %s2. …", rank.prefix)
+        end
+    end
+    return table.concat(out, "\n")
+end
 
 local function strip_markdown(s)
     s = s:gsub("[%*_`#]+", "")
@@ -655,36 +736,25 @@ function M.ranks()
 end
 
 -- Returns the canonical review-reporting instruction shared by the
--- `tool_usage` prompt hint and the aggregate report footer. Severity labels
--- come from `RANKS` in output order and verdict prose from `VERDICT_PROSE` in
--- canonical order, so the severity list and verdict mapping each have one
--- source.
+-- `tool_usage` prompt hint and the aggregate report footer. `REPORT_FORMS`
+-- supplies the forms in reporting order; `render_report_form` selects each
+-- form's sections with its `include` predicate and renders them from `RANKS`,
+-- which supplies severity order, `##` headers, and ID prefixes.
 function M.reporting_guidance()
-    local labels = {}
-    for i, rank in ipairs(RANKS) do
-        labels[i] = rank.header
+    local out = {
+        "Report review findings per specialist: replace `specialist-name` with the specialist's name, "
+            .. "report only remaining findings, state separately which findings you fixed, keep each finding's "
+            .. "ID, cited location (`file:line`), and text in its bullet, and omit a severity section when it "
+            .. "has no findings.",
+    }
+    for _, form in ipairs(REPORT_FORMS) do
+        out[#out + 1] = string.format("%s (the verdict is `%s`), report:", form.condition, form.verdict)
+        out[#out + 1] = render_report_form(form)
     end
-    local severity = labels[1]
-    for i = 2, #labels do
-        local sep = i == #labels and ", and " or ", "
-        severity = severity .. sep .. labels[i]
-    end
-    local mappings = {}
-    for i, entry in ipairs(VERDICT_PROSE) do
-        local mapping = "`" .. entry.verdict .. "` -> " .. entry.text
-        if entry.verdict == "approve-with-suggestions" then
-            mapping = mapping .. " (X is the number of findings that remain)"
-        end
-        mappings[i] = mapping
-    end
-    local example_ids = string.format("%s1. or %s1.", RANKS[1].prefix, RANKS[2].prefix)
-    return "Report review findings per specialist: name the specialist, group its remaining findings by severity ("
-        .. severity
-        .. "), and keep each finding's ID (such as "
-        .. example_ids
-        .. "), cited location (`file:line`), and text. For each specialist, write `<specialist>: <verdict prose>` using prose rather than the kebab-case token from the report: "
-        .. table.concat(mappings, "; ")
-        .. ". State which findings you fixed and which remain. Keep the verdict unchanged: the prose label always follows the report's canonical verdict, and only the count of remaining findings changes. A missing or unknown verdict has no prose label; report it as unparsed verdict, and it satisfies no gate."
+    out[#out + 1] = "Keep the verdict unchanged: the heading always follows the report's canonical verdict, "
+        .. "and only the count of remaining findings changes. A missing or unknown verdict has no heading; "
+        .. "report it as unparsed verdict, and it satisfies no gate."
+    return table.concat(out, "\n")
 end
 
 -- Footer appended to a completed review aggregate, so the orchestrator's
