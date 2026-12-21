@@ -1092,10 +1092,11 @@ end
 -- ---------------------------------------------------------------------------
 
 -- Shared post-gather tail: compact per-target results into input order,
--- format the aggregate, and run the review coverage audit. The synchronous
--- and background completion paths both call this so they cannot drift.
--- Returns (text, ordered).
-local function aggregate_text(cwd, targets, results)
+-- format the aggregate, run the review coverage audit, append any refused
+-- targets (background validation refusals), and append the review reporting
+-- footer. The synchronous and background completion paths both call this so
+-- they cannot drift. Returns (text, ordered).
+local function aggregate_text(cwd, targets, results, refused)
     -- compact results into input order
     local ordered = {}
     for i in ipairs(targets) do
@@ -1148,7 +1149,11 @@ local function aggregate_text(cwd, targets, results)
         end
     end
 
-    return text, ordered
+    if refused and #refused > 0 then
+        local ref = Report.format_aggregate(refused)
+        text = text .. "\n\nRefused at validation (no session opened):\n" .. ref
+    end
+    return text .. Report.reporting_footer(ordered), ordered
 end
 
 -- ---------------------------------------------------------------------------
@@ -1424,12 +1429,9 @@ function M.handle_background(ctx, targets, cwd)
                 maki.async.gather(fns)
 
                 -- Aggregate over the dispatchable targets only; synchronous
-                -- refusals are appended below, they never ran a session.
-                local text = aggregate_text(cwd, pending, results)
-                if #refused > 0 then
-                    local ref = Report.format_aggregate(refused)
-                    text = text .. "\n\nRefused at validation (no session opened):\n" .. ref
-                end
+                -- refusals are appended by aggregate_text, they never ran a
+                -- session.
+                local text = aggregate_text(cwd, pending, results, refused)
 
                 local done = 0
                 for _, r in ipairs(results) do
@@ -1561,12 +1563,11 @@ function M.handle(ctx, input)
         return "error: dispatch fan-out failed: " .. tostring(gather_err), true
     end
 
-    local ok_agg, text_or_err = pcall(aggregate_text, cwd, targets, results)
+    local ok_agg, text = pcall(aggregate_text, cwd, targets, results)
     M.running_pop(disp_id)
     if not ok_agg then
-        return "error: " .. tostring(text_or_err), true
+        return "error: " .. tostring(text), true
     end
-    local text = text_or_err
 
     local any_done = false
     for i in ipairs(targets) do
@@ -1581,6 +1582,7 @@ end
 M._state = State -- exposed for /specialists and tests
 M._files_snapshot = files_snapshot -- exposed for tests (scope resolution cap)
 M._coverage_audit = coverage_audit -- exposed for tests (multi-specialist coverage)
+M._aggregate_text = aggregate_text -- exposed for tests (aggregate, coverage, footer composition)
 M._register_claims = register_claim -- exposed for tests (identity-scoped claims)
 M._drop_claims = drop_claim -- exposed for tests (identity-scoped claims)
 

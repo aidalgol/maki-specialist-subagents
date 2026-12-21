@@ -59,6 +59,15 @@ for _, rank in ipairs(RANKS) do
     PREFIX_BY_RANK[rank.severity] = rank.prefix
 end
 
+-- User-facing prose for each canonical verdict, in canonical order. The
+-- orchestrator renders specialist verdicts from this mapping; machine-facing
+-- output keeps the kebab-case tokens.
+local VERDICT_PROSE = {
+    { verdict = "approve", text = "No findings — **Approve**" },
+    { verdict = "approve-with-suggestions", text = "Remaining findings: X — **Approve with suggestions**" },
+    { verdict = "request-changes", text = "Blocking issues found — **Request Changes**" },
+}
+
 local function strip_markdown(s)
     s = s:gsub("[%*_`#]+", "")
     return (s:gsub("^%s+", ""):gsub("%s+$", ""))
@@ -633,6 +642,65 @@ function M.format_coverage(coverage, uncovered)
     end
     return table.concat(out, "\n")
 end
+
+-- Returns copies of the canonical finding ranks in output order. Callers
+-- that render the severity order or ID prefixes use this list so `RANKS`
+-- stays the single source.
+function M.ranks()
+    local out = {}
+    for i, rank in ipairs(RANKS) do
+        out[i] = { severity = rank.severity, header = rank.header, prefix = rank.prefix }
+    end
+    return out
+end
+
+-- Returns the canonical review-reporting instruction shared by the
+-- `tool_usage` prompt hint and the aggregate report footer. Severity labels
+-- come from `RANKS` in output order and verdict prose from `VERDICT_PROSE` in
+-- canonical order, so the severity list and verdict mapping each have one
+-- source.
+function M.reporting_guidance()
+    local labels = {}
+    for i, rank in ipairs(RANKS) do
+        labels[i] = rank.header
+    end
+    local severity = labels[1]
+    for i = 2, #labels do
+        local sep = i == #labels and ", and " or ", "
+        severity = severity .. sep .. labels[i]
+    end
+    local mappings = {}
+    for i, entry in ipairs(VERDICT_PROSE) do
+        local mapping = "`" .. entry.verdict .. "` -> " .. entry.text
+        if entry.verdict == "approve-with-suggestions" then
+            mapping = mapping .. " (X is the number of findings that remain)"
+        end
+        mappings[i] = mapping
+    end
+    local example_ids = string.format("%s1. or %s1.", RANKS[1].prefix, RANKS[2].prefix)
+    return "Report review findings per specialist: name the specialist, group its remaining findings by severity ("
+        .. severity
+        .. "), and keep each finding's ID (such as "
+        .. example_ids
+        .. "), cited location (`file:line`), and text. For each specialist, write `<specialist>: <verdict prose>` using prose rather than the kebab-case token from the report: "
+        .. table.concat(mappings, "; ")
+        .. ". State which findings you fixed and which remain. Keep the verdict unchanged: the prose label always follows the report's canonical verdict, and only the count of remaining findings changes. A missing or unknown verdict has no prose label; report it as unparsed verdict, and it satisfies no gate."
+end
+
+-- Footer appended to a completed review aggregate, so the orchestrator's
+-- user-facing reporting format arrives with the results. Returns "" unless
+-- `results` contains a completed review, and returns at most one footer per
+-- aggregate regardless of how many review targets completed. The block
+-- includes its leading blank line so callers can append it directly.
+function M.reporting_footer(results)
+    for _, r in ipairs(results or {}) do
+        if r.kind == "review" and r.status == "done" then
+            return "\n\nReporting review findings to the user:\n" .. M.reporting_guidance()
+        end
+    end
+    return ""
+end
+
 -- Background dispatch receipt: returned by the tool call immediately, while
 -- the fan-out runs in a spawned task. `refused` lists targets rejected by
 -- the synchronous validation pass (they never opened a session).

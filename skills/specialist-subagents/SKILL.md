@@ -233,6 +233,10 @@ can live within:
   `strict_claims` is on. Overlap within the same dispatch to the same
   specialist is exempt: one fan-out dispatching the same specialist twice
   with overlapping claims is a deliberate routing decision, not a conflict.
+- **Reporting.** The plugin owns the orchestrator's user-facing reporting
+  format for review findings: the `tool_usage` prompt hint and the footer on
+  completed review aggregates supply it. Do not duplicate that format in a
+  specialist instruction file; define only role-specific report content.
 - **Budgets.** Defaults: `max_active` 6 concurrent sessions per fan-out,
   `per_turn_budget` 16 dispatches per call, and a
   fix-to-re-review iteration cap of 3 (per reviewer and scope). Every budget

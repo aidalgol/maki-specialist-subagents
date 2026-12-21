@@ -50,6 +50,7 @@ if not ok_compat or type(Compat) ~= "table" then
 end
 
 local Registry = Compat.require("specialist_subagents.registry", "./registry")
+local Report = Compat.require("specialist_subagents.report", "./report")
 
 local M = {}
 
@@ -343,27 +344,37 @@ local HOW_TO_REVIEW = [[
 
 -- Review contract subsection: the machine-readable report tail. The tail is
 -- parsed by report.lua, so its markers, order, and bare-token verdict rule
--- are pinned by spec/session_builder_spec.lua.
-local REPORT_FORMAT = [[
-End your final report with exactly this machine-readable tail, in this order, with nothing after it:
-SUMMARY: <one line>
-FINDINGS:
-BLOCKING:
-B1. <finding>
-HIGH:
-H1. <finding>
-MEDIUM:
-M1. <finding>
-LOW:
-L1. <finding>
-NIT:
-N1. <finding>
-VERDICT: request-changes
+-- are pinned by spec/session_builder_spec.lua. Severity groups and ID
+-- prefixes come from `Report.ranks()` so the prompt cannot drift from the
+-- parser's canonical rank table.
+local function build_report_format()
+    local lines = {
+        "End your final report with exactly this machine-readable tail, in this order, with nothing after it:",
+        "SUMMARY: <one line>",
+        "FINDINGS:",
+    }
+    local headers, prefixes = {}, {}
+    for i, rank in ipairs(Report.ranks()) do
+        lines[#lines + 1] = rank.header .. ":"
+        lines[#lines + 1] = rank.prefix .. "1. <finding>"
+        headers[i] = rank.header
+        prefixes[i] = rank.prefix .. "1."
+    end
+    lines[#lines + 1] = "VERDICT: request-changes"
+    lines[#lines + 1] = ""
+    lines[#lines + 1] =
+        "The tail is parsed by a machine, not read as prose. Write the verdict as the bare token on its own last line: `VERDICT: approve`, `VERDICT: approve-with-suggestions`, or `VERDICT: request-changes`. Do not add any other words, punctuation, or markdown on that line. All three canonical verdicts count as parsed review coverage; a report whose tail does not parse has a missing or unknown verdict that counts as nothing and satisfies no coverage or completion gate."
+    lines[#lines + 1] = "Keep the tail plain lines only: no markdown headings, no bold, and no prose between groups."
+    lines[#lines + 1] = "Group findings by severity in this order: "
+        .. table.concat(headers, ", ")
+        .. ". Omit an empty group. Number each group independently from 1 with its prefix ("
+        .. table.concat(prefixes, ", ")
+        .. ")."
+    lines[#lines + 1] = "Write `FINDINGS:` with no groups or items when there are no findings."
+    return table.concat(lines, "\n")
+end
 
-The tail is parsed by a machine, not read as prose. Write the verdict as the bare token on its own last line: `VERDICT: approve`, `VERDICT: approve-with-suggestions`, or `VERDICT: request-changes`. Do not add any other words, punctuation, or markdown on that line. All three canonical verdicts count as parsed review coverage; a report whose tail does not parse has a missing or unknown verdict that counts as nothing and satisfies no coverage or completion gate.
-Keep the tail plain lines only: no markdown headings, no bold, and no prose between groups.
-Group findings by severity in this order: BLOCKING, HIGH, MEDIUM, LOW, NIT. Omit an empty group. Number each group independently from 1 with its prefix (B1., B2., H1., M1., L1., N1.).
-Write `FINDINGS:` with no groups or items when there are no findings.]]
+local REPORT_FORMAT = build_report_format()
 
 -- Review contract subsection: consequence-based severity anchors on one
 -- scale for every role. Role-specific ranking guidance refines these anchors

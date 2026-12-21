@@ -931,4 +931,179 @@ function TestDispatch:test_handle_action_message_fallback_refuses_a_foreign_task
     _G.maki = nil
 end
 
+-- ---------------------------------------------------------------------------
+-- Aggregate composition: aggregate, review coverage, validation refusals,
+-- and the review reporting footer, driven through the real dispatch tail.
+-- ---------------------------------------------------------------------------
+
+-- A minimal documented Maki stub for a files-basis review snapshot: glob
+-- returns the matched paths, read returns file contents, and the shared
+-- fake_fs helpers supply path normalization and joining.
+local function stub_files_review_maki(files)
+    return {
+        log = {
+            warn = function() end,
+        },
+        fs = {
+            normalize = require("fake_fs").normalize,
+            joinpath = require("fake_fs").joinpath,
+            glob = function()
+                return files
+            end,
+            read = function(path)
+                return "content of " .. path
+            end,
+        },
+    }
+end
+
+local function prefill_catalog(cwd, catalog)
+    local Registry = require("specialist_subagents.registry")
+    Registry._cache = {
+        [cwd] = {
+            at = math.huge, -- always fresher than the TTL: no wall clock
+            catalog = catalog or {},
+            warnings = {},
+            errors = {},
+        },
+    }
+end
+
+local function completed_review_result(specialist, files)
+    return {
+        specialist = specialist,
+        kind = "review",
+        status = "done",
+        verdict = "approve-with-suggestions",
+        findings = { { id = "N1", severity = "nit", text = "a nit" } },
+        summary = "looks good",
+        raw = "SUMMARY: looks good\nFINDINGS:\nNIT:\nN1. a nit\nVERDICT: approve-with-suggestions",
+        scope_files = files,
+        warnings = {},
+        tokens = { input = 100, output = 50 },
+        duration_ms = 1000,
+    }
+end
+
+-- A completed files-basis review gets the aggregate, the coverage block, and
+-- the reporting footer after the coverage block.
+function TestDispatch:test_aggregate_text_completed_review_appends_coverage_then_footer()
+    local cwd = "/tmp/proj"
+    local Report = require("specialist_subagents.report")
+    prefill_catalog(cwd, {})
+    _G.maki = stub_files_review_maki({ "a.lua" })
+    local targets = {
+        {
+            specialist = "lua-code-reviewer",
+            kind = "review",
+            brief = "review a.lua",
+            scope = { basis = "files", files = { "*.lua" } },
+            claims = {},
+        },
+    }
+    local results = { completed_review_result("lua-code-reviewer", { "a.lua" }) }
+
+    local text = Dispatch._aggregate_text(cwd, targets, results)
+
+    lu.assertStrContains(text, "Specialist delegation: 1 target(s), 1 completed, 0 not completed")
+    lu.assertStrContains(text, "Review coverage:")
+    lu.assertStrContains(text, "a.lua")
+    lu.assertStrContains(text, "Reporting review findings to the user:")
+    lu.assertStrContains(text, Report.reporting_guidance())
+    local coverage_pos = text:find("Review coverage:", 1, true)
+    local footer_pos = text:find("Reporting review findings to the user:", 1, true)
+    lu.assertNotNil(coverage_pos)
+    lu.assertNotNil(footer_pos)
+    lu.assertTrue(footer_pos > coverage_pos, "footer follows the Review coverage block")
+end
+
+-- Task and consult aggregates carry no review reporting footer.
+function TestDispatch:test_aggregate_text_task_and_consult_carry_no_reporting_footer()
+    lu.assertEquals(_G.maki, nil, "precondition: no host global is set")
+    local targets = {
+        {
+            specialist = "test-engineer",
+            kind = "task",
+            brief = "do it",
+            scope = { basis = "changed", files = {} },
+            claims = {},
+        },
+        {
+            specialist = "technical-writer",
+            kind = "consult",
+            brief = "advise",
+            scope = { basis = "changed", files = {} },
+            claims = {},
+        },
+    }
+    local results = {
+        {
+            specialist = "test-engineer",
+            kind = "task",
+            status = "done",
+            summary = "done",
+            scope_files = {},
+            warnings = {},
+        },
+        {
+            specialist = "technical-writer",
+            kind = "consult",
+            status = "done",
+            summary = "advice",
+            scope_files = {},
+            warnings = {},
+        },
+    }
+
+    local text = Dispatch._aggregate_text("/tmp/proj", targets, results)
+
+    lu.assertStrContains(text, "test-engineer (task) -- done")
+    lu.assertStrContains(text, "technical-writer (consult) -- done")
+    lu.assertNotStrContains(text, "Reporting review findings to the user:")
+    lu.assertNotStrContains(text, "Report review findings per specialist")
+end
+
+-- Refused validation targets are listed before the reporting footer, and
+-- after the coverage block.
+function TestDispatch:test_aggregate_text_refused_list_precedes_reporting_footer()
+    local cwd = "/tmp/proj"
+    local Report = require("specialist_subagents.report")
+    prefill_catalog(cwd, {})
+    _G.maki = stub_files_review_maki({ "a.lua" })
+    local targets = {
+        {
+            specialist = "lua-code-reviewer",
+            kind = "review",
+            brief = "review a.lua",
+            scope = { basis = "files", files = { "*.lua" } },
+            claims = {},
+        },
+    }
+    local results = { completed_review_result("lua-code-reviewer", { "a.lua" }) }
+    local refused = {
+        {
+            specialist = "ghost",
+            kind = "review",
+            status = "refused",
+            error = "unknown specialist: ghost",
+            warnings = {},
+        },
+    }
+
+    local text = Dispatch._aggregate_text(cwd, targets, results, refused)
+
+    lu.assertStrContains(text, "Refused at validation (no session opened):")
+    lu.assertStrContains(text, "unknown specialist: ghost")
+    lu.assertStrContains(text, "Reporting review findings to the user:")
+    lu.assertStrContains(text, Report.reporting_guidance())
+    local coverage_pos = text:find("Review coverage:", 1, true)
+    local refused_pos = text:find("Refused at validation (no session opened):", 1, true)
+    local footer_pos = text:find("Reporting review findings to the user:", 1, true)
+    lu.assertNotNil(coverage_pos)
+    lu.assertNotNil(refused_pos)
+    lu.assertNotNil(footer_pos)
+    lu.assertTrue(refused_pos > coverage_pos, "refused block follows the coverage block")
+    lu.assertTrue(footer_pos > refused_pos, "footer follows the refused block")
+end
+
 return TestDispatch

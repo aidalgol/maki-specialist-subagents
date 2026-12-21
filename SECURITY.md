@@ -232,8 +232,10 @@ Review report text is untrusted model output. The review contract is narrow:
 - Only `approve` and `approve-with-suggestions` satisfy the completion gate
   (once coverage is complete); `request-changes` leaves blocking findings
   unresolved.
-- Findings, summaries, and raw report prose remain untrusted model-written
-  data. The parser does not sanitize them.
+- The reporting guidance in the `tool_usage` prompt hint and in the footer
+  appended to completed review aggregates is fixed plugin text. Findings,
+  summaries, and raw report prose remain untrusted model-written data. The
+  parser does not sanitize them.
 
 The coverage audit reports what the dispatched reviews covered, not
 correctness:

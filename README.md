@@ -19,7 +19,7 @@ as OpenCode.
 | `delegate`                 | main only   | Dispatch specialists: one scalar dispatch, or a `targets` list that fans out in parallel and returns one aggregated report. `background = true` runs the dispatch in the background; `action` queries or reaches in-flight dispatches. |
 | `/specialists`             | user        | Catalog and live invocations.                                                                                                                                                                                                          |
 | bundled skill              | main        | `specialist-subagents` skill that documents how to author specialist definitions; see [Bundled skill](#bundled-skill).                                                                                                                 |
-| prompt hint (`tool_usage`) | main        | Fresh catalog plus delegation guidance, rebuilt every run.                                                                                                                                                                             |
+| prompt hint (`tool_usage`) | main        | Rebuilt every run: a fresh catalog and delegation guidance, including the user-facing format for reporting review findings. Aggregates with a completed review repeat the format in a footer.                                   |
 
 No command dispatches specialists. You ask the top-level Maki
 agent to hand off parts of the task to a specialist, for example:
@@ -230,13 +230,33 @@ your project's `AGENTS.md` (or instructions):
 > of fixing them or rerunning the review. Every review dispatch runs a fresh
 > session.
 
-Review reports group findings as `BLOCKING`, `HIGH`, `MEDIUM`, `LOW`, and
-`NIT`, numbered per group (`B1.`, `H1.`, `M1.`, `L1.`, `N1.`). Assign
+The plugin supplies the user-facing reporting format through the `tool_usage`
+prompt hint and a footer appended to every aggregate with a completed review.
+Both tell the orchestrator to name each specialist, group its remaining
+findings by severity (`BLOCKING`, `HIGH`, `MEDIUM`, `LOW`, and `NIT`), and
+report each finding's ID, cited location, and text. The orchestrator also
+states which findings it fixed and which remain. Verdicts render in prose
+rather than as the canonical kebab-case tokens:
+
+| Verdict                    | Report text                                                |
+| -------------------------- | ---------------------------------------------------------- |
+| `approve`                  | No findings — **Approve**                                  |
+| `approve-with-suggestions` | Remaining findings: X — **Approve with suggestions**       |
+| `request-changes`          | Blocking issues found — **Request Changes**                |
+
+`X` is the number of findings that remain. The canonical kebab-case tokens
+stay unchanged in machine-facing output: specialist `VERDICT:` tails, delegate
+aggregates, and the review coverage table. The prose label always follows the
+report's canonical verdict, and only the count of remaining findings changes.
+A missing or unknown verdict has no prose label; report it as unparsed verdict,
+and it satisfies no gate.
+Review reports number findings per group (`B1.`, `H1.`, `M1.`, `L1.`, `N1.`).
+The gate recipe above still covers the completion gate;
+a project's `AGENTS.md` does not need to repeat the reporting format. Assign
 `request-changes` when the report has at least one blocking finding,
 `approve-with-suggestions` when the report has no blocking findings and at
 least one other finding, and `approve` when the report has no findings.
-Lower-ranked findings do not make the verdict `request-changes`; report them
-to the user instead of fixing them or rerunning the review.
+Lower-ranked findings do not make the verdict `request-changes`.
 
 The gate relies on the audit: the model chooses whom to invoke, and the
 harness computes what was missed. Every review dispatch runs a fresh

@@ -24,6 +24,7 @@ local lu = require("luaunit")
 
 local TestSessionBuilder = {}
 local SB = require("specialist_subagents.session_builder")
+local Report = require("specialist_subagents.report")
 local FakeFs = require("fake_fs")
 local normalize, joinpath = FakeFs.normalize, FakeFs.joinpath
 
@@ -119,6 +120,32 @@ function TestSessionBuilder:test_review_dispatch_contract_states_ranked_groups_i
     lu.assertStrContains(p, "`request-changes` when there is at least one blocking finding")
     lu.assertStrContains(p, "`approve-with-suggestions` when there are no blocking findings")
     lu.assertStrContains(p, "`approve` when there are no findings")
+end
+
+-- The severity group order and ID prefixes come from Report.ranks(), the same
+-- canonical rank table the parser uses, so the prompt cannot drift from it.
+function TestSessionBuilder:test_review_dispatch_contract_severity_groups_and_prefixes_match_report_ranks()
+    local p = review_contract()
+    local ranks = Report.ranks()
+    local headers, prefixes = {}, {}
+    local last = 0
+    for i, rank in ipairs(ranks) do
+        headers[i] = rank.header
+        prefixes[i] = rank.prefix .. "1."
+        local block = rank.header .. ":\n" .. rank.prefix .. "1. <finding>"
+        local at = p:find(block, 1, true)
+        lu.assertNotNil(at, "review contract includes rank block: " .. block)
+        lu.assertTrue(at > last, "rank block in canonical order: " .. rank.header)
+        last = at
+    end
+    lu.assertStrContains(
+        p,
+        "Group findings by severity in this order: "
+            .. table.concat(headers, ", ")
+            .. ". Omit an empty group. Number each group independently from 1 with its prefix ("
+            .. table.concat(prefixes, ", ")
+            .. ")."
+    )
 end
 
 function TestSessionBuilder:test_review_dispatch_contract_ranks_by_consequence_with_five_levels_and_a_tie_break()

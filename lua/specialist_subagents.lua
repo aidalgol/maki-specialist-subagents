@@ -20,6 +20,7 @@ local Config = require("specialist_subagents.config")
 local Dispatch = require("specialist_subagents.dispatch")
 local Permissions = require("specialist_subagents.permissions")
 local Registry = require("specialist_subagents.registry")
+local Report = require("specialist_subagents.report")
 local UI = require("specialist_subagents.ui")
 
 local M = {}
@@ -236,6 +237,7 @@ maki.api.register_prompt_hint({
             "- Delegate reviews before declaring work complete; run independent specialists in one `targets` call.",
             "- Resolve a report's UNCOVERED lines (changed files no dispatched scope covered) before declaring a review pass.",
             "- Review verdicts: all three canonical verdicts count as parsed review coverage; a missing or unknown verdict counts as nothing. Completion requires complete coverage and a verdict that satisfies the verdict condition: only `approve` and `approve-with-suggestions` satisfy the completion gate (once coverage is complete). `request-changes` leaves blocking findings unresolved; fix the blocking findings and rerun the review. Report remaining findings to the user instead of fixing them or rerunning the review.",
+            "- " .. Report.reporting_guidance(),
             "- Fix<->re-review rounds are capped per reviewer and scope; change the content or accept the findings instead of re-dispatching.",
             "- Task dispatches to implementation specialists record path claims; overlapping claims warn (or refuse under strict_claims). Overlap within the same dispatch to the same specialist is exempt — the caller routed it deliberately.",
             "- Specialists never dispatch: they have no delegate tool. A specialist that finds work outside its brief reports the gap in its summary (what needs doing, where, and why it is outside the brief); you route the follow-up.",

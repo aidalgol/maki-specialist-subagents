@@ -992,4 +992,133 @@ function TestReport:test_format_target_files_line_truncates_with_count_suffix()
     lu.assertNotStrContains(text, "src/f201.lua")
 end
 
+-- ---------------------------------------------------------------------------
+-- Canonical finding ranks, review reporting guidance, and aggregate footer
+-- ---------------------------------------------------------------------------
+
+-- Ranks are the single source for severity group order and ID prefixes:
+-- every entry carries severity, header, and prefix in output order, and the
+-- returned tables are copies so a caller cannot mutate the canonical list.
+function TestReport:test_ranks_returns_canonical_rank_entries_in_output_order_as_copies()
+    local ranks = Report.ranks()
+    lu.assertEquals(ranks, {
+        { severity = "blocking", header = "BLOCKING", prefix = "B" },
+        { severity = "high", header = "HIGH", prefix = "H" },
+        { severity = "medium", header = "MEDIUM", prefix = "M" },
+        { severity = "low", header = "LOW", prefix = "L" },
+        { severity = "nit", header = "NIT", prefix = "N" },
+    })
+    ranks[1].severity = "mutated"
+    ranks[1].header = "MUTATED"
+    ranks[1].prefix = "X"
+    local again = Report.ranks()
+    lu.assertEquals(again[1], { severity = "blocking", header = "BLOCKING", prefix = "B" })
+    lu.assertFalse(rawequal(ranks[1], again[1]), "each call returns fresh entry tables")
+end
+
+function TestReport:test_reporting_guidance_lists_severity_labels_in_order_and_rules()
+    local g = Report.reporting_guidance()
+    lu.assertStrContains(g, "(BLOCKING, HIGH, MEDIUM, LOW, and NIT)")
+    local previous = 0
+    for _, label in ipairs({ "BLOCKING", "HIGH", "MEDIUM", "LOW", "NIT" }) do
+        local pos = g:find(label, 1, true)
+        lu.assertNotNil(pos, "expected severity label: " .. label)
+        lu.assertTrue(pos > previous, "severity label out of order: " .. label)
+        previous = pos
+    end
+    lu.assertStrContains(g, "Report review findings per specialist: name the specialist")
+    lu.assertStrContains(g, "group its remaining findings by severity")
+    local ranks = Report.ranks()
+    lu.assertStrContains(g, string.format("ID (such as %s1. or %s1.)", ranks[1].prefix, ranks[2].prefix))
+    lu.assertStrContains(g, "`file:line`")
+    lu.assertStrContains(g, "and text")
+    lu.assertStrContains(g, "State which findings you fixed and which remain")
+    lu.assertStrContains(g, "Keep the verdict unchanged")
+    lu.assertStrContains(g, "the prose label always follows the report's canonical verdict")
+    lu.assertStrContains(g, "only the count of remaining findings changes")
+    lu.assertStrContains(
+        g,
+        "A missing or unknown verdict has no prose label; report it as unparsed verdict, and it satisfies no gate."
+    )
+end
+
+-- Each canonical verdict renders as user-facing prose in canonical order: an
+-- em dash separates the verdict state from its bold label, and the guidance
+-- asks the orchestrator for prose instead of the machine-facing kebab-case
+-- token.
+function TestReport:test_reporting_guidance_renders_verdict_prose_in_canonical_order()
+    local g = Report.reporting_guidance()
+    lu.assertStrContains(g, "using prose rather than the kebab-case token from the report")
+    local mappings = {
+        "`approve` -> No findings — **Approve**",
+        "`approve-with-suggestions` -> Remaining findings: X — **Approve with suggestions**",
+        "`request-changes` -> Blocking issues found — **Request Changes**",
+    }
+    local previous = 0
+    for _, mapping in ipairs(mappings) do
+        local pos = g:find(mapping, 1, true)
+        lu.assertNotNil(pos, "expected verdict mapping: " .. mapping)
+        lu.assertTrue(pos > previous, "verdict mapping out of canonical order: " .. mapping)
+        previous = pos
+    end
+    lu.assertStrContains(
+        g,
+        "`approve-with-suggestions` -> Remaining findings: X — **Approve with suggestions**"
+            .. " (X is the number of findings that remain)"
+    )
+end
+
+function TestReport:test_reporting_footer_empty_and_non_review_results_are_empty()
+    lu.assertEquals(Report.reporting_footer(nil), "")
+    lu.assertEquals(Report.reporting_footer({}), "")
+    lu.assertEquals(
+        Report.reporting_footer({
+            { specialist = "t", kind = "task", status = "done" },
+            { specialist = "c", kind = "consult", status = "done" },
+        }),
+        ""
+    )
+end
+
+function TestReport:test_reporting_footer_failed_or_aborted_review_is_empty()
+    for _, item in ipairs({
+        { specialist = "r", kind = "review", status = "failed", error = "boom" },
+        { specialist = "r", kind = "review", status = "refused", error = "nope" },
+        { specialist = "r", kind = "review", status = "cancelled" },
+    }) do
+        lu.assertEquals(Report.reporting_footer({ item }), "", item.status)
+    end
+end
+
+function TestReport:test_reporting_footer_completed_review_has_leading_blank_and_guidance()
+    local footer = Report.reporting_footer({
+        { specialist = "r", kind = "review", status = "done", verdict = "approve" },
+        { specialist = "t", kind = "task", status = "done" },
+    })
+    lu.assertEquals(footer, "\n\nReporting review findings to the user:\n" .. Report.reporting_guidance())
+end
+
+function TestReport:test_reporting_footer_is_single_for_multiple_completed_reviews()
+    local footer = Report.reporting_footer({
+        { specialist = "a", kind = "review", status = "done", verdict = "approve" },
+        { specialist = "b", kind = "review", status = "done", verdict = "request-changes" },
+        { specialist = "c", kind = "review", status = "done", verdict = "approve-with-suggestions" },
+    })
+    lu.assertEquals(footer, "\n\nReporting review findings to the user:\n" .. Report.reporting_guidance())
+    local _, count = footer:gsub("Reporting review findings to the user:", "")
+    lu.assertEquals(count, 1)
+end
+
+function TestReport:test_task_and_consult_aggregates_stay_free_of_reporting_footer()
+    local results = {
+        { specialist = "t", kind = "task", status = "done", summary = "done", warnings = {} },
+        { specialist = "c", kind = "consult", status = "done", summary = "advice", warnings = {} },
+    }
+    local text = Report.format_aggregate(results) .. Report.reporting_footer(results)
+    lu.assertStrContains(text, "t (task) -- done")
+    lu.assertStrContains(text, "c (consult) -- done")
+    lu.assertNotStrContains(text, "Reporting review findings to the user:")
+    lu.assertNotStrContains(text, "Report review findings per specialist")
+end
+
 return TestReport

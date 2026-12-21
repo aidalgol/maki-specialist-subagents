@@ -98,7 +98,8 @@ Look for:
 5. When the specialist finishes, an aggregate report arrives as a message in the main chat. The
    notification display reads `specialist-subagents: bg-1 finished (1/1 completed)`, the report head
    reads `Specialist delegation: 1 target(s), 1 completed, 0 not completed`, and its section reads
-   `== test-engineer (task) -- done`.
+   `== test-engineer (task) -- done`. For a completed review target, the report also ends with the
+   `Reporting review findings to the user:` footer after the review coverage table.
 6. Re-run the dispatch. Open the specialist's task tab and press Esc while it is running. Because
    the session is pinned to this chat, stopping that task cancels the prompt, and the specialist's
    report section reads `Error: prompt failed: stopped by user`.
