@@ -60,8 +60,8 @@ The logical trust boundaries are interfaces between trust domains:
    orchestration and review state here. Only the review verdict has a strict
    machine-readable contract; other prose remains untrusted data.
 3. **User to plugin through permission decisions.** The permission relay
-   carries a user's decision to a specialist call. Attribution and prompt
-   integrity protect this boundary.
+   carries a user's decision to a background specialist call. Attribution and
+   prompt integrity protect this boundary.
 
 The **plugin to Maki host APIs** interface is a privileged interface, not an
 untrusted-input boundary. Maki grants define what the plugin can do.
@@ -105,7 +105,7 @@ pricing.
 | `fs_write` | None. The plugin performs no direct writes. | Filesystem-write capability for specialist sessions and relayed permission prompts. |
 | `run` | The plugin's internal git channel (`status`, `diff`, `rev-parse`) through `maki.fn.jobstart`. | Command capability for specialist sessions and relayed calls. |
 | `net` | None. The plugin makes no network calls. | Native `webfetch` and `websearch` tools and their relayed prompts. |
-| `session_read`, `session_write` | Permission relay attribution, session notification, and compaction integration. | The relay sees each prompted specialist call, and the compaction slot reads dispatch state. |
+| `session_read`, `session_write` | Permission relay attribution for background sessions, session notification, and compaction integration. | The relay sees each prompted background specialist call, and the compaction slot reads dispatch state. |
 | `env` | No environment-variable reads. `maki.env.config_dir` and `maki.uv.os_homedir` supply host directory paths only. | MCP hand-over pricing. |
 | `session_settings` | None. The plugin makes no session-settings calls. | MCP hand-over pricing. |
 
@@ -117,8 +117,9 @@ The plugin does not call `register_permission_rule` or `set_prompt`. It creates
 no persistent pre-approvals and does not widen another caller's authority. It
 wraps two slots with different purposes:
 
-- `permission.prompt` carries the permission relay. It answers in the user's
-  name and never bypasses a deny.
+- `permission.prompt` carries the background permission relay. It answers in
+  the user's name and never bypasses a deny; foreground specialist calls pass
+  through to Maki's built-in prompt.
 - `agent.compact.before` can append a one-turn defer for an automatic parent
   compaction. It does not answer permission prompts or change permission
   rules.
@@ -136,15 +137,16 @@ paths, and rejects leading-dash path arguments. It never builds a shell
 command string.
 
 **Specialist execution.** Specialists run commands through Maki's native
-`bash` tool. Maki permission rules and the permission relay govern those
-calls. The plugin does not parse, vet, filter, or pre-allow specialist
-commands.
+`bash` tool. Maki permission rules and prompts govern those calls; background
+specialist calls additionally go through the plugin's permission relay. The
+plugin does not parse, vet, filter, or pre-allow specialist commands.
 
 ### Filesystem writes
 
 The plugin performs no direct filesystem writes. Specialist writes are
-ordinary Maki-mediated tool calls governed by Maki permissions and the
-permission relay; the plugin does not issue them. The `fs_write` grant exists
+ordinary Maki-mediated tool calls governed by Maki permissions and prompts;
+background specialist writes also pass through the plugin's permission relay.
+The plugin does not issue them. The `fs_write` grant exists
 for reachability and hand-over pricing of specialist sessions and relayed
 prompts, not for a plugin write path.
 
@@ -186,16 +188,24 @@ The controls that preserve orchestration authority are:
 
 ## Permission relay
 
-A specialist sub-session cannot answer its own permission prompts, so an
-unanswered prompt is denied by default. The relay preserves user mediation
-rather than granting authority:
+Synchronous specialist sub-sessions use Maki's built-in permission prompt:
+Maki gives the sub-session an answer channel and routes the prompt and answer
+to the parent UI. Background specialist sessions are opened without a ctx and
+have no Maki answer channel, so an unanswered prompt is denied by default. The
+relay preserves user mediation for those background sessions rather than
+granting authority:
 
-- Only calls attributed to this plugin's live specialist sessions are handled.
-  Main-session and other-plugin calls pass through, except for the accepted
-  naming-convention collision described below.
+- Only calls attributed to this plugin's live background specialist sessions
+  are relayed. Foreground specialist calls, main-session calls, and
+  other-plugin calls pass through to Maki's built-in prompt, except for the
+  accepted naming-convention collision described below.
 - Attribution uses an exact plugin identity allowlist and live task
-  verification through `maki.task.list`. `maki.agent.list` lists only
-  background sessions and is not used for attribution.
+  verification through `maki.task.list`. `maki.agent.list` is used only to
+  classify sessions as ctx-less background sessions during open-time
+  attribution and in the lazy adopt fallback; it is never the primary attribution source.
+  Tracking rejects a background candidate that cannot be confirmed, and
+  adoption fails closed when `maki.agent.list` is unavailable, returns an
+  error, or the caller has no usable session id.
 - Deny rules and escalated `ask` calls never reach the relay, so the relay
   cannot override a deny.
 - `y` allows once. `s` caches only in memory for the same specialist session,
@@ -322,9 +332,10 @@ verdict parsing or coverage auditing.
 
 **`permission_relay`** — boolean
 
-`true` lets the user answer an otherwise unanswerable specialist prompt.
-`false` passes the prompt through to Maki's default denial; it does not allow
-the call.
+`true` relays permission prompts from background specialist sessions to the
+parent UI. `false` removes the relay, so background prompts pass through to
+Maki's default denial for ctx-less sessions; synchronous specialist prompts
+still use Maki's built-in prompt.
 
 **`allow_background`** — boolean
 

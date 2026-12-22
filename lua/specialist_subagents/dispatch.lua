@@ -162,20 +162,6 @@ local function warn_log(msg)
     end)
 end
 
--- The parent chat session id, for the running-dispatch registry and the
--- background completion notify. Nil when the host does not expose one
--- (headless runs): background then refuses earlier, and action matching
--- falls back to an explicit `dispatch` id.
-local function session_id_of(ctx)
-    if type(ctx) ~= "table" and type(ctx) ~= "userdata" then
-        return nil
-    end
-    local ok, sid = pcall(function()
-        return ctx:session_id()
-    end)
-    return ok and type(sid) == "string" and sid or nil
-end
-
 -- ---------------------------------------------------------------------------
 -- Input normalization
 -- ---------------------------------------------------------------------------
@@ -894,9 +880,14 @@ local function run_target_body(ctx, target, call, result)
     -- Snapshot the chat's subagent tasks before opening, so the new session
     -- can be attributed for the permission relay. Exact when differently named
     -- specialists open concurrently; two sessions with the SAME name + kind
-    -- opening between one snapshot and the next can pick up each other's id
-    -- (same meta either way, and adopt()/identify re-verify against the live
-    -- task list before any relay).
+    -- and the same foreground or background form opening between one snapshot
+    -- and the next can still pick up each other's id (same meta either way,
+    -- and adopt()/identify re-verify against the live task list before any
+    -- relay). When maki.agent.list is available, track_new and task_id_for
+    -- match candidate ids against the ctx-less sessions it reports, so
+    -- concurrently opened foreground and background sessions with the same
+    -- name and kind cannot swap ids and flags; background attribution fails
+    -- closed when classification is unavailable.
     local listed_before = Permissions.snapshot_ids(ctx)
     local sess, oerr = SB.open_session(ctx, spec, kind, cwd, call.bg_session)
     if not sess then
@@ -910,13 +901,14 @@ local function run_target_body(ctx, target, call, result)
         return result
     end
 
-    -- Attribute the live session so its permission prompts can be relayed to
-    -- the user; untracked on every close path below.
-    local session_key = Permissions.track_new(ctx, listed_before, spec.name, kind)
+    -- Attribute the live session so background permission prompts can be
+    -- relayed to the user; untracked on every close path below.
+    local is_background = type(call.bg_session) == "string" and #call.bg_session > 0
+    local session_key = Permissions.track_new(ctx, listed_before, spec.name, kind, is_background)
     -- The same attribution, ungated by permission_relay: the task id drives
     -- the `action = "message"` notify fallback and the requested compaction,
     -- both of which work with the relay off.
-    local task_id = session_key or Permissions.task_id_for(ctx, listed_before, spec.name, kind)
+    local task_id = session_key or Permissions.task_id_for(ctx, listed_before, spec.name, kind, is_background)
 
     -- Publish the live session on the dispatch's registry row so a
     -- `delegate { action = "message" | "stop" }` call can reach it while
@@ -1258,7 +1250,7 @@ function M.handle_action(ctx, input)
     if aerr then
         return "error: " .. aerr, true
     end
-    local parent_session = session_id_of(ctx)
+    local parent_session = Permissions.session_id_of(ctx)
     local entries = M.match_dispatches(parent_session, input.dispatch)
     if #entries == 0 then
         local which = type(input.dispatch) == "string" and input.dispatch or "from this session"
@@ -1354,7 +1346,7 @@ end
 -- single maki.async.spawn and return a receipt. The spawned task delivers
 -- the aggregate report via maki.session.notify (wake = true).
 function M.handle_background(ctx, targets, cwd)
-    local parent_session = session_id_of(ctx)
+    local parent_session = Permissions.session_id_of(ctx)
     -- Headless: no session id to wake with the results (e.g. under `maki -p`),
     -- or no task UI at all. Checked here, not just via maki.task.list, so an
     -- empty task list can never route results into a notify that cannot land.
@@ -1523,7 +1515,7 @@ function M.handle(ctx, input)
 
     -- the dispatch is addressable by `action` calls while it runs
     local disp_id = next_dispatch_id(false)
-    M.running_register(disp_id, session_id_of(ctx), false, targets)
+    M.running_register(disp_id, Permissions.session_id_of(ctx), false, targets)
     for i, target in ipairs(targets) do
         target._dispatch = { id = disp_id, idx = i }
     end

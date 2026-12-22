@@ -2,26 +2,28 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- Permission relay for specialist sub sessions.
+-- Permission relay for background specialist sub sessions.
 --
--- A sub session cannot answer a permission prompt, so a gated call (mostly
--- `bash`) is denied outright. maki fires the `permission.prompt` slot
--- wherever a prompt would show, for subagent calls too, and `ctx:session_id()`
--- / `ctx:task_id()` say whose call it is. Where nobody can answer (a
--- background sub, `maki -p`) only the slot's default — the prompt — denies;
--- a layer's verdict stands. This module layers the slot and, when the caller
--- is one of this plugin's live specialist sessions, shows the user a real
--- prompt in the parent UI and relays the decision:
+-- Maki routes permission prompts for synchronous (ctx-opened) specialist
+-- sessions to the parent UI and returns the user's answer. Maki opens
+-- background specialists without a ctx, so the session cannot answer
+-- permission prompts and Maki denies the calls. Maki fires
+-- the `permission.prompt` slot wherever a prompt would show, for subagent
+-- calls too, and `ctx:session_id()` / `ctx:task_id()` say whose call it is.
+-- This module layers the slot for background session callers only: when the
+-- caller is one of this plugin's live background specialist sessions, it
+-- shows the user a real prompt in the parent UI and relays the decision:
 --
 --   allow        the call runs, no model round trip
 --   deny         the sub reads the guidance text and adapts
 --
--- Nothing here bypasses a deny: deny rules and escalated (`ask`) calls never
--- reach the layer, YOLO-allowed calls never prompt, and non-specialist
--- callers pass through untouched. Relays are "allow once" (`y`) or "allow
--- for this specialist session" (`s`, an in-memory cache keyed on tool +
--- sorted scopes, cleared when the session closes); persistent approvals
--- stay in `.maki/permissions.toml`.
+-- Foreground specialist calls pass through to Maki's built-in prompt. Nothing
+-- here bypasses a deny: deny rules and escalated (`ask`) calls never reach
+-- the layer, YOLO-allowed calls never prompt, and non-specialist callers pass
+-- through untouched. Relays are "allow once" (`y`) or "allow for this
+-- specialist session" (`s`, an in-memory cache keyed on tool + sorted scopes,
+-- cleared when the session closes); persistent approvals stay in
+-- `.maki/permissions.toml`.
 --
 -- Cost: the layer sees the call, so it pays `session_read` + `session_write`
 -- plus the tool's own capability (`run` for bash, `fs_write` for write/edit,
@@ -60,8 +62,11 @@ M.GUIDANCE_OPEN_FAILED = "The specialist permission relay window could not be sh
     .. ".maki/permissions.toml."
 M.GUIDANCE_CLOSED = "The specialist permission relay window was closed without an answer, so " .. "the call was denied."
 
--- Registry of live specialist sessions: session key -> { name, kind, cache }.
--- Keyed by whatever id the sub session exposes to `ctx:task_id()` /
+-- Registry of live specialist sessions: session key ->
+-- { name, kind, background, cache }. Foreground entries are tracked so the
+-- relay can pass their prompts through to Maki's built-in prompt without
+-- repeated adopt lookups; only background entries are relayed. Keyed by
+-- whatever id the sub session exposes to `ctx:task_id()` /
 -- `ctx:session_id()` inside its tool calls (see track_new).
 local tracked = {}
 
@@ -212,10 +217,16 @@ end
 -- Registry
 -- ---------------------------------------------------------------------------
 
+-- True only when an entry's background flag is exactly true; foreground
+-- entries and malformed values are not relayed.
+function M.should_relay(entry)
+    return type(entry) == "table" and entry.background == true
+end
+
 -- Register a live specialist session under `session_key` (the id the sub
 -- session's tool calls report through ctx:task_id()/ctx:session_id()),
--- recording its name and kind and giving it a fresh relay cache. Returns
--- true when registered.
+-- recording its name, kind, and whether it is a background session, and
+-- giving it a fresh relay cache. Returns true when registered.
 function M.track(session_key, meta)
     if type(session_key) ~= "string" or session_key == "" or type(meta) ~= "table" then
         return false
@@ -223,6 +234,7 @@ function M.track(session_key, meta)
     tracked[session_key] = {
         name = tostring(meta.name or "?"),
         kind = tostring(meta.kind or "?"),
+        background = meta.background == true,
         cache = {},
     }
     return true
@@ -274,15 +286,66 @@ local function list_tasks()
     return tasks
 end
 
+-- The parent chat session id from a call ctx, or nil when the host does not
+-- expose one or it is not a string. Shared with dispatch so attribution and
+-- dispatch bookkeeping use the same definition.
+function M.session_id_of(ctx)
+    if type(ctx) ~= "table" and type(ctx) ~= "userdata" then
+        return nil
+    end
+    local ok, sid = pcall(function()
+        return ctx:session_id()
+    end)
+    return ok and type(sid) == "string" and sid or nil
+end
+
+-- Set of background session ids from maki.agent.list for one chat session,
+-- or nil when the API is unavailable, the call returns an error, or the
+-- session id is unusable. The list covers only ctx-less sessions plugins
+-- opened, so it classifies background sessions without relying on session
+-- names. Used only for this classification during open-time attribution and
+-- in the adopt fallback, never as the primary attribution source.
+local function background_session_ids(session_id)
+    if type(session_id) ~= "string" or session_id == "" then
+        return nil
+    end
+    if type(maki) ~= "table" or type(maki.agent) ~= "table" or type(maki.agent.list) ~= "function" then
+        return nil
+    end
+    local ok, entries, lerr = pcall(function()
+        return maki.agent.list({ session = session_id })
+    end)
+    if not ok or lerr ~= nil or type(entries) ~= "table" then
+        return nil
+    end
+    local ids = {}
+    for _, entry in ipairs(entries) do
+        if type(entry) == "table" and type(entry.id) == "string" and entry.id ~= "" then
+            ids[entry.id] = true
+        end
+    end
+    return ids
+end
+
+-- Whether task_id is listed among the ctx-less background sessions for
+-- session_id. Fails closed: an unavailable API, an error, or a malformed
+-- response returns false.
+local function is_background_session(task_id, session_id)
+    local ids = background_session_ids(session_id)
+    return ids ~= nil and ids[task_id] == true
+end
+
 -- Ids of the subagent tasks currently listed for the focused session
 -- (empty when maki.task.list is unavailable, e.g. under `maki -p`).
 --
--- maki.agent.list is WRONG here: it only lists sessions plugins opened
--- without a ctx (background sessions), never the ctx-based foreground ones.
--- Specialist sessions are opened in one of those two forms and surface as
--- tasks: maki.task.list entries carry the session id as the task id, plus a
--- plugin field — and that same id is what ctx:task_id() reports inside the
--- sub's tool calls.
+-- maki.agent.list is not the primary attribution source here: it lists only
+-- sessions plugins opened without a ctx (background sessions), never the
+-- ctx-based foreground ones. Specialist sessions are opened in one of those
+-- two forms and surface as tasks: maki.task.list entries carry the session
+-- id as the task id, plus a plugin field — and that same id is what
+-- ctx:task_id() reports inside the sub's tool calls. Open-time attribution
+-- and the adopt fallback consult maki.agent.list only to classify background
+-- sessions before relaying.
 function M.snapshot_ids(ctx)
     local ids = {}
     local tasks = list_tasks()
@@ -298,10 +361,11 @@ function M.snapshot_ids(ctx)
 end
 
 -- Find in a maki.task.list the task entry that appeared for a session just
--- opened with name "name:kind" and was not in `before`. Pure diff over the
--- list; callers pcall-guard the listing themselves (see task_id_for).
--- Returns the task id, or nil.
-function M.diff_new_task(tasks, before, name, kind)
+-- opened with name "name:kind" and was not in `before`. Optional `accept`
+-- filters candidates by task id. Pure diff over the list; callers
+-- pcall-guard the listing themselves (see task_id_for). Returns the task id,
+-- or nil.
+function M.diff_new_task(tasks, before, name, kind, accept)
     before = type(before) == "table" and before or {}
     if type(tasks) ~= "table" then
         return nil
@@ -316,6 +380,7 @@ function M.diff_new_task(tasks, before, name, kind)
             and not tracked[t.id]
             and t.name == want
             and M.ours_entry(t)
+            and (accept == nil or accept(t.id))
         then
             return t.id
         end
@@ -323,26 +388,49 @@ function M.diff_new_task(tasks, before, name, kind)
     return nil
 end
 
+-- New task id matching name:kind, filtered by whether maki.agent.list
+-- classifies it as a ctx-less background session. A background caller
+-- requires confirmed background listing; a foreground caller rejects listed
+-- background sessions when the list is available. Background classification
+-- fails closed; foreground tracking proceeds without the list.
+local function classified_new_task(tasks, before, name, kind, session_id, background)
+    local background_ids = background_session_ids(session_id)
+    return M.diff_new_task(tasks, before, name, kind, function(candidate_id)
+        if background == true then
+            return background_ids ~= nil and background_ids[candidate_id] == true
+        end
+        return background_ids == nil or background_ids[candidate_id] ~= true
+    end)
+end
+
 -- The same diff as track_new, without the permission_relay gate and without
 -- tracking: the id also drives the action = "message" notify fallback and
--- the requested compaction, which work with the relay off. Returns the task
--- id, or nil when maki.task.list is unavailable or attribution failed.
-function M.task_id_for(ctx, before, name, kind)
+-- the requested compaction, which work with the relay off. Uses the same
+-- background-classification filter as track_new so it cannot attribute the
+-- opposite session form during a same-name race. Returns the task id, or nil
+-- when maki.task.list is unavailable or attribution failed.
+function M.task_id_for(ctx, before, name, kind, background)
     local tasks = list_tasks()
     if not tasks then
         return nil
     end
-    return M.diff_new_task(tasks, before, name, kind)
+    return classified_new_task(tasks, before, name, kind, M.session_id_of(ctx), background)
 end
 
 -- Register the session just opened by diffing maki.task.list against
 -- `before`. Task entries carry the sub session's id and the opening plugin's
 -- name, so the diff attributes the new task even when identically named
--- specialists are open concurrently. Returns the session key, or nil when
--- attribution failed (the relay then falls back to adopting the caller
--- lazily; when that fails too, prompts for the session keep denying as
+-- specialists are open concurrently. `background` marks whether the session
+-- was opened without a ctx: the relay prompts for background entries and
+-- passes foreground entries through. When maki.agent.list is available,
+-- candidate ids are matched against the ctx-less sessions it reports, so
+-- concurrently opened foreground and background sessions with the same name
+-- and kind cannot swap ids and flags; foreground tracking proceeds without
+-- the list, and background tracking fails closed. Returns the session key, or
+-- nil when attribution failed (the relay then falls back to adopting the
+-- caller lazily; when that fails too, prompts for the session keep denying as
 -- before this feature existed).
-function M.track_new(ctx, before, name, kind)
+function M.track_new(ctx, before, name, kind, background)
     if not Config.permission_relay then
         return nil
     end
@@ -350,11 +438,11 @@ function M.track_new(ctx, before, name, kind)
     if not tasks then
         return nil
     end
-    local id = M.diff_new_task(tasks, before, name, kind)
+    local id = classified_new_task(tasks, before, name, kind, M.session_id_of(ctx), background)
     if not id then
         return nil
     end
-    M.track(id, { name = name, kind = kind })
+    M.track(id, { name = name, kind = kind, background = background == true })
     return id
 end
 
@@ -362,15 +450,16 @@ end
 -- Caller identification and the relay layer
 -- ---------------------------------------------------------------------------
 
-local relay_logged = false
+-- Module state exposed for tests: the one-time relay log latch.
+M._state = { relay_logged = false }
 
 -- One-time info log for the first relay engagement (the host log call is
 -- pcall'd; logging must never break the relay).
 local function log_once(caller_id, session_id, via)
-    if relay_logged then
+    if M._state.relay_logged then
         return
     end
-    relay_logged = true
+    M._state.relay_logged = true
     pcall(function()
         maki.log.info(
             string.format(
@@ -384,10 +473,15 @@ local function log_once(caller_id, session_id, via)
     end)
 end
 
--- Fallback attribution: a subagent call whose id track_new never registered.
--- Verified against maki.task.list before relaying, so prompts from other
--- plugins' subagents pass through untouched.
-function M.adopt(task_id)
+-- Fallback attribution: a background subagent call whose id track_new never
+-- registered. Verified against maki.task.list before relaying, so prompts
+-- from other plugins' subagents pass through untouched. maki.agent.list must
+-- also list task_id among the ctx-less background sessions for session_id;
+-- that API is used only for background classification, during tracking and
+-- here in the adopt fallback, never as the primary attribution mechanism.
+-- Fails closed (returns nil) when it is unavailable, errors, or session_id is
+-- unusable, so the call passes through to Maki's normal prompt path.
+function M.adopt(task_id, session_id)
     if type(task_id) ~= "string" or task_id == "" or task_id == "main" then
         return nil
     end
@@ -399,8 +493,10 @@ function M.adopt(task_id)
         if type(t) == "table" and t.id == task_id and M.ours_entry(t) then
             local name, kind = M.split_name(t.name)
             if name then
-                M.track(task_id, { name = name, kind = kind })
-                log_once(task_id, task_id, "adopt")
+                if not is_background_session(task_id, session_id) then
+                    return nil
+                end
+                M.track(task_id, { name = name, kind = kind, background = true })
                 return tracked[task_id]
             end
         end
@@ -429,10 +525,14 @@ local function live_task_ids()
     return live
 end
 
--- Map the call's context to a tracked specialist session, or nil for calls
--- this plugin must not answer (main session, other plugins' subs). Tries
--- the task id, then the session id, re-verifies liveness for adopted
--- entries, and falls back to adopt() for unregistered subagent calls.
+-- Map the call's context to a tracked specialist session, or nil when the
+-- caller is not one of this plugin's specialist sessions (main session,
+-- other plugins' subs). Tries the task id, then the session id, re-verifies
+-- that a tracked entry is still live, and falls back to adopt() for
+-- unregistered background subagent calls, passing the caller's session id
+-- for background classification. Returns (entry, key, via, session_id),
+-- where `key` is the tracked table key and `via` is "task_id",
+-- "session_id", or "adopt".
 function M.identify(ctx)
     if type(ctx) ~= "table" and type(ctx) ~= "userdata" then
         return nil
@@ -440,11 +540,8 @@ function M.identify(ctx)
     local ok_t, task_id = pcall(function()
         return ctx:task_id()
     end)
-    local ok_s, session_id = pcall(function()
-        return ctx:session_id()
-    end)
     task_id = ok_t and type(task_id) == "string" and task_id or nil
-    session_id = ok_s and type(session_id) == "string" and session_id or nil
+    local session_id = M.session_id_of(ctx)
 
     -- Primary: the id track_new registered (the sub session's own id).
     local key, via
@@ -460,12 +557,15 @@ function M.identify(ctx)
             M.untrack(key)
             return nil
         end
-        log_once(key, session_id, via)
-        return tracked[key]
+        return tracked[key], key, via, session_id
     end
-    -- Fallback: a subagent call we failed to register at open time.
+    -- Fallback: a background subagent call that track_new did not register at
+    -- open time.
     if task_id then
-        return M.adopt(task_id)
+        local entry = M.adopt(task_id, session_id)
+        if entry then
+            return entry, task_id, "adopt", session_id
+        end
     end
     return nil
 end
@@ -573,17 +673,22 @@ function M.ask_user(entry, req, sig)
     return window_or_err, guidance
 end
 
--- The permission.prompt layer body: pass non-specialist callers through
--- untouched; show our specialists' prompts to the user in the parent UI
--- and relay the decision (or the session cache's). Returns the decision
--- table.
+-- The permission.prompt layer body: pass non-specialist callers and
+-- foreground specialist sessions through to Maki's built-in prompt; show
+-- background specialists' prompts to the user in the parent UI and relay the
+-- decision (or the session cache's). Returns the decision table.
 function M.relay(prev, req, ctx)
     if not Config.permission_relay then
         return prev(req, ctx)
     end
-    local entry = M.identify(ctx)
-    if not entry then
+    local entry, key, via, session_id = M.identify(ctx)
+    if not entry or not M.should_relay(entry) then
         return prev(req, ctx)
+    end
+    -- Log only when a background call reaches the relay; foreground
+    -- pass-throughs must not consume the one-time diagnostic.
+    if key then
+        log_once(key, session_id, via)
     end
     local sig = M.scope_signature(req)
     local cached = M.decision_for(entry.cache, sig)

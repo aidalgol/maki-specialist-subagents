@@ -46,7 +46,7 @@ Maki session in this repo. Results are read from four places: the `delegate`
 tool result in the main chat, popups and the status bar, the `/tasks` tab
 (specialist transcript tabs), and messages arriving in the main chat.
 
-### Permission relay status bar
+### Synchronous permission prompt
 
 Setup: a session not in YOLO/auto-approve mode; `permission_relay = true`
 (default). This repo has no `.maki/permissions.toml`, so any specialist bash
@@ -60,7 +60,30 @@ Dispatch a task to test-engineer with the brief: "Run exactly this command in ba
 
 Look for:
 
-1. While the specialist's bash call is pending, a popup titled
+1. While the specialist's bash call is pending, Maki's built-in `[subtask]`
+   permission prompt opens, showing the bash command. The plugin's
+   `specialist permission` window does not open.
+2. Answer the prompt: the specialist receives the allowed result or the
+   denial.
+3. Repeat with `permission_relay = false` in a `setup({ permission_relay =
+   false })` call in `.maki/init.lua` (`/reload` first): Maki's built-in
+   `[subtask]` permission prompt still opens.
+
+### Background permission relay
+
+Setup: a session not in YOLO/auto-approve mode; `permission_relay = true`
+(default) and `allow_background = true` (default). This repo has no
+`.maki/permissions.toml`, so any specialist bash call prompts.
+
+Prompt to type:
+
+```text
+Use delegate with background = true to dispatch a task to test-engineer with the brief: "Run exactly this command in bash and report its output: echo relay-probe"
+```
+
+Look for:
+
+1. While the background specialist's bash call is pending, a popup titled
    `specialist permission` opens at the input caret, showing the bash
    command.
 2. The status bar shows the hints `y allow`, `s always`, `n deny`.
@@ -71,9 +94,27 @@ call in the specialist permission relay.`, visible in the specialist's
 4. Repeat with a fresh dispatch and do not answer: after ~55 s the window
    times out on its own, the hints clear, and the call is denied with the
    `The specialist permission relay timed out (no user answer).` guidance.
+5. Repeat with a fresh dispatch and press y: the command runs and the
+   specialist receives its output. Repeat again and press s: the command
+   runs, and the decision is cached for that specialist session only.
 
-Note: s (`allow for this specialist`) caches the decision for that
-specialist session only.
+### Background permission relay disabled
+
+Setup: `permission_relay = false` in a `setup({ permission_relay = false })`
+call in `.maki/init.lua` (`/reload` first), a session not in YOLO/auto-approve
+mode, and `allow_background = true` (default).
+
+Prompt to type:
+
+```text
+Use delegate with background = true to dispatch a task to test-engineer with the brief: "Run exactly this command in bash and report its output: echo relay-probe"
+```
+
+Look for:
+
+1. The plugin's `specialist permission` window does not open.
+2. The specialist's bash call is denied, and the denial appears in the
+   specialist's transcript tab under `/tasks` or in its final report.
 
 ### Background dispatch flow
 

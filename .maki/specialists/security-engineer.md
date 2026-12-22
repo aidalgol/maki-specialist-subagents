@@ -64,13 +64,17 @@ Findings name the checklist item and state the concrete escalation.
    the one-turn automatic compaction defer. Flag any other slot wrap. The
    compact layer's defer text must contain only dispatch counts and
    shape-validated `d-<n>`/`bg-<n>` ids. Attribution must stay
-   verifiable. The layer answers only callers attributed to this plugin's
-   live specialist sessions. It attributes them by diffing
-   `maki.task.list` around session open. A ctx-opened sub surfaces there
-   with its session id as the task id; `maki.agent.list` lists only
-   background sessions and must not be used. Each relay re-verifies the id
-   live: a dead id is untracked with its cache, and the plugin-identity
-   check is an exact allowlist, never a substring match. The allowlist
+   verifiable. The layer relays only background specialist calls;
+   foreground calls pass through to Maki's built-in prompt. It attributes
+   sessions by diffing `maki.task.list` around session open. A ctx-opened
+   sub surfaces there with its session id as the task id. `maki.agent.list`
+   lists only ctx-less background sessions and is permitted solely to
+   classify a session as background during open-time attribution and in
+   the adopt fallback; keep `maki.task.list` as the primary attribution source
+   and keep all ownership checks. Each
+   relay re-verifies the id live: a dead id is untracked with its cache,
+   and the plugin-identity check is an exact allowlist, never a substring
+   match. The allowlist
    includes the shared config-dir identities `project/init.lua` and
    `user/init.lua`, so uniqueness also depends on this plugin's
    `<name>:review`/`<name>:task` naming convention; a same-config-dir

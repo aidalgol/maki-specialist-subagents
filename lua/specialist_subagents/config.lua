@@ -40,8 +40,10 @@ local M = {
     -- inactivity, so old bookkeeping does not block later work indefinitely.
     iteration_ttl = 3600,
 
-    -- Let the user answer specialist permission prompts in the parent UI.
-    -- When disabled, prompts the specialist cannot answer remain denied.
+    -- Show background specialist permission prompts in the parent UI.
+    -- Synchronous specialists use Maki's built-in prompt regardless of this
+    -- setting; when it is disabled, Maki denies background prompts because
+    -- background sessions have no answer channel.
     permission_relay = true,
 
     -- Allow long fan-outs to outlive the delegate call and deliver their report

@@ -23,9 +23,10 @@ prompt; it is the API reference that signatures are checked against.
   and a handler that raises instead of returning
   `{ llm_output = "error: ...", is_error = true }`.
 - **Permission declarations.** Flag calls no grant covers, including
-  `maki.agent.list` and environment access, and grants nothing justifies;
-  reachability-justified grants are named in SECURITY.md's Permission grants
-  section.
+  environment access, and grants nothing justifies; reachability-justified
+  grants are named in SECURITY.md's Permission grants section.
+  `maki.agent.list` is permitted only for background-session classification
+  in the permission relay (see SECURITY.md).
 - **API use.** Flag guessed signatures, or parameters and return shapes
   the `maki-plugin-dev` reference does not document.
 - **Session hygiene.** Flag a session a handler opens but fails to close on

@@ -193,11 +193,13 @@ excluded: skill bodies are injected into the system prompt at dispatch.
 
 ## Permissions
 
-Specialist sub-sessions cannot answer permission prompts, so a call that would
-prompt is denied unless the plugin relays it.
+Synchronous specialist sub-sessions use Maki's built-in permission prompt.
+Maki routes their prompts and answers between the parent UI and the sub-session.
 
-The permission relay is on by default. A window next to the chat input shows the
-specialist, tool, command or input, and requested scopes:
+Background specialists (`background = true`) have no Maki answer channel, so a
+call that would prompt is denied unless the plugin relays it. The background
+relay is on by default. A window next to the chat input shows the specialist,
+tool, command or input, and requested scopes:
 
 - `y` allows the call once.
 - `s` allows the same tool and scopes for that specialist until the session
@@ -212,8 +214,10 @@ not persisted. To avoid repeated prompts, pre-allow recurring commands in
 are pre-allowed by Maki's builtin `<cwd>/**` rule; web tools follow the
 project's normal permission rules.
 
-Set `permission_relay = false` in `setup()` to disable the relay. See
-[SECURITY.md](./SECURITY.md) for the full security and permission model.
+Set `permission_relay = false` in `setup()` to remove the background relay.
+Synchronous specialists still use Maki's built-in prompt; background specialist
+prompts are denied. See [SECURITY.md](./SECURITY.md) for the full security and
+permission model.
 
 ## Installing the plugin
 
