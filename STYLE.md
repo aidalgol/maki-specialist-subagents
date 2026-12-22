@@ -301,9 +301,7 @@ checklist in [`TESTING.md`](./TESTING.md#manual-test-list).
 
 ## Security and permissions
 
-The canonical security and permission model is
-[`SECURITY.md`](./SECURITY.md): trust domains and boundaries, permission
-grants, privileged operations and their enforcement, the permission relay,
-review-report and coverage handling, resource controls, and the complete
-configuration reference. User-facing permission setup stays in
-[`README.md`](./README.md#permissions-guidance).
+The canonical security and permission model is [`SECURITY.md`](./SECURITY.md):
+trust domains and boundaries, permission grants, privileged operations and their
+enforcement, the permission relay, review-report and coverage handling, resource
+controls, and the complete configuration reference.

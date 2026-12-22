@@ -16,7 +16,7 @@ local M = {
     -- unbounded simultaneous model work.
     max_active = 6,
 
-    -- Bound the delegations one tool call can start, counting every target,
+    -- Bound the specialists one tool call can start, counting every target,
     -- so one delegate invocation cannot create unbounded work.
     per_turn_budget = 16,
 

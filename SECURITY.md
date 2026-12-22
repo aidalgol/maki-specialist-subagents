@@ -8,12 +8,9 @@ SPDX-License-Identifier: MIT
 
 ## Introduction
 
-This document is the canonical reference for the specialist-subagents
-plugin's permissions, trust model, security controls, and accepted risks. It
-describes what the implementation enforces and where enforcement stops. For
-user-facing permission setup, including relay keys, timeout behaviour, and
-project permission-rule examples, see
-[`README.md`](./README.md#permissions-guidance).
+This document is the canonical reference for the specialist-subagents plugin's
+permissions, trust model, security controls, and accepted risks. It describes
+what the implementation enforces and where enforcement stops.
 
 ## Security objectives and non-goals
 
@@ -212,9 +209,6 @@ session naming convention. A same-config-dir plugin using the same convention
 could collide with it. This collision is an accepted risk: the user still
 decides every relayed prompt, no deny rule is bypassed, and no verdict is
 persisted.
-
-See [`README.md`](./README.md#permissions-guidance) for keys, timeout details,
-and project permission-rule examples.
 
 ## Review reports and coverage
 
