@@ -51,16 +51,13 @@ local M = {}
 local RELAY_WINDOW_S = 55
 local RECV_SLICE_MS = 500
 
-M.GUIDANCE_DENY = "The user denied this call in the specialist permission relay. Do not retry "
-    .. "the same call; adapt (different tool or command), or report what you "
-    .. "could not run."
-M.GUIDANCE_TIMEOUT = "The specialist permission relay timed out (no user answer). The call was "
-    .. "denied. Drop it or use an alternative; recurring commands can be "
-    .. "pre-allowed in .maki/permissions.toml."
-M.GUIDANCE_OPEN_FAILED = "The specialist permission relay window could not be shown, so the call "
-    .. "was denied. Recurring commands can be pre-allowed in "
-    .. ".maki/permissions.toml."
-M.GUIDANCE_CLOSED = "The specialist permission relay window was closed without an answer, so " .. "the call was denied."
+M.GUIDANCE_DENY =
+"The user denied this call in the specialist permission relay. Do not retry the same call; adapt (different tool or command), or report what you could not run."
+M.GUIDANCE_TIMEOUT =
+"The specialist permission relay timed out (no user answer). The call was denied. Drop it or use an alternative; recurring commands can be pre-allowed in .maki/permissions.toml."
+M.GUIDANCE_OPEN_FAILED =
+"The specialist permission relay window could not be shown, so the call was denied. Recurring commands can be pre-allowed in .maki/permissions.toml."
+M.GUIDANCE_CLOSED = "The specialist permission relay window was closed without an answer, so the call was denied."
 
 -- Registry of live specialist sessions: session key ->
 -- { name, kind, background, cache }. Foreground entries are tracked so the
@@ -158,7 +155,7 @@ function M.prompt_spans(meta, req)
     meta = meta or {}
     local lines = {
         {
-            { "specialist  ", { dim = true } },
+            { "specialist  ",                                                          { dim = true } },
             { tostring(meta.name or "?") .. " (" .. tostring(meta.kind or "?") .. ")", { bold = true } },
         },
         { { "tool        ", { dim = true } }, { tostring(type(req) == "table" and req.tool or "?"), { bold = true } } },
@@ -464,7 +461,7 @@ local function log_once(caller_id, session_id, via)
         maki.log.info(
             string.format(
                 "specialist-subagents: permission relay engaged for caller %q via %s (session_id %q); "
-                    .. "if this call was not from a specialist, report it",
+                .. "if this call was not from a specialist, report it",
                 tostring(caller_id),
                 via,
                 tostring(session_id)
@@ -583,12 +580,12 @@ function M.prompt_window(entry, req, sig)
     local lines = M.prompt_spans(entry, req)
     lines[#lines + 1] = ""
     lines[#lines + 1] = {
-        { "y", { bold = true } },
-        { " allow once    ", { dim = true } },
-        { "s", { bold = true } },
+        { "y",                              { bold = true } },
+        { " allow once    ",                { dim = true } },
+        { "s",                              { bold = true } },
         { " allow for this specialist    ", { dim = true } },
-        { "n", { bold = true } },
-        { " deny", { dim = true } },
+        { "n",                              { bold = true } },
+        { " deny",                          { dim = true } },
     }
 
     local buf = maki.ui.buf()
