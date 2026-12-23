@@ -234,17 +234,8 @@ maki.pack.add({
 })
 ```
 
-If you want to override any of the plugin's default configuration parameters,
-also add this after the `maki.pack.add()` call:
-
-```lua
-require("specialist_subagents").setup({
-    -- Override only the options you need.
-})
-```
-
-See [Configuration parameters](./SECURITY.md#configuration-parameters) for every
-option, its default, and its enforcement behaviour.
+To pass options to the plugin, extend this call with a custom `load`
+function; see [Configuration](#configuration).
 
 This repository itself also uses the plugin: four specialists under `.maki/`.
 
@@ -292,3 +283,73 @@ of the plugin, otherwise the skill will give the main agent incorrect guidance.
 Because a project-local `.maki/skills/specialist-subagents/` directory overrides the
 global copy, project-local installs are not recommended unless the project
 vendors a matching version of the plugin.
+
+## Configuration
+
+Every option has a working default, so configuration is optional. How you
+reach `setup()` depends on the install method: Maki scopes `require` to the
+config directory of the calling file. The global `~/.config/maki/init.lua`
+can require modules from `~/.config/maki/lua/`, but not from an installed
+pack. The plugin also skips `maki.api.register_options`: that API and the
+`plugins.<name>` config table are for bundled plugins, and Maki rejects the
+table for any other plugin, failing startup.
+
+See [Configuration parameters](./SECURITY.md#configuration-parameters) for every
+option, its default, and its enforcement behaviour.
+
+### Pack install
+
+Give `maki.pack.add` a custom `load` function. It runs as the pack owner, so
+the require inside it resolves the pack's own modules:
+
+```lua
+-- ~/.config/maki/init.lua
+maki.pack.add({
+  {
+    src = "https://github.com/aidalgol/maki-specialist-subagents",
+    -- Optionally specify a release.
+    -- version = "v0.1.0",
+  },
+}, {
+  load = function()
+    require("specialist_subagents").setup({
+      strict_claims = true, -- reject overlapping path claims instead of warning
+    })
+  end,
+})
+```
+
+The table you pass to `setup()` takes the same options as the vendored
+install below. Without options, install the plugin as shown in
+[Installing the plugin](#installing-the-plugin) and leave `load` unset.
+
+### Vendored install
+
+When the plugin's `lua/` tree lives in the config directory that loads it (a
+copy under `~/.config/maki/lua/`, or a project checkout with a `.maki/`
+config directory), `require` reaches the module, and `setup()` takes the
+options directly:
+
+```lua
+-- ~/.config/maki/init.lua, or <project>/.maki/init.lua
+require("specialist_subagents").setup({
+  max_active = 6,          -- concurrent specialist sessions
+  per_turn_budget = 16,    -- delegations per tool call
+  iteration_cap = 3,       -- fix<->re-review rounds per reviewer and scope
+  strict_claims = false,   -- reject overlapping path claims instead of warning
+                           -- (cross-dispatch and cross-specialist; overlap within
+                           -- the same dispatch to the same specialist is exempt)
+  review_files_cap = 2000, -- max files one files-basis review resolves
+  consult_summary_cap = 4000, -- cap on the consult answer in the aggregate report
+  iteration_ttl = 3600,    -- seconds before iteration bookkeeping expires
+  permission_relay = true, -- show background specialist prompts in the parent UI
+  allow_background = true, -- allow background delegate calls (receipt now, report as a message)
+  defer_compact = true,    -- defer an automatic compaction once while this session's
+                           -- specialist dispatches are running (agent.compact.before layer)
+  compact_specialists = true, -- queue a compaction on a specialist session after
+                              -- action = "message" delivers into it
+})
+```
+
+`setup()` merges only the keys you pass, ignoring unknown keys and mismatched
+types; the example lists every default.

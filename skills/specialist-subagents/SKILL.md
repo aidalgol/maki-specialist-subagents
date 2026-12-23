@@ -303,11 +303,16 @@ Use this primer to choose valid dispatch kinds, scopes, claims, and budgets:
   `scope.files`. Iteration state expires after `iteration_ttl` (default
   3600 seconds) and resets on plugin reload. Override these through
   `require("specialist_subagents").setup({ ... })`. Every budget is enforced
-  in the dispatch handler, never in prompt text.
+  in the dispatch handler, never in prompt text. A target that refuses at
+  spec resolution or policy check never consumes a count; every target that
+  reaches the budget check consumes one.
 - **Background dispatches.** `background = true` returns a receipt
   immediately; the aggregated report arrives as a message when the fan-out
-  completes. Main-only. It requires `allow_background` and a task UI;
-  headless `maki -p` is refused.
+  completes. Main-only and refused without a task UI (no session to wake, for
+  example under `maki -p`) or when `allow_background` is false; dispatch
+  synchronously instead. Targets refused at validation never open a session
+  and never count toward the run's budget; they appear in the receipt as
+  refusal rows.
 - **In-flight actions.** While a dispatch runs, `action` operates on its
   specialists instead of dispatching new work. An action cannot be combined
   with `specialist`, `brief`, `targets`, or `background`, and

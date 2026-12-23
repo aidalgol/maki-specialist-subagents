@@ -264,8 +264,10 @@ reject it. They do not isolate filesystem access.
 ## Configuration parameters
 
 Values come from trusted configuration: the defaults in `config.lua`,
-optionally overridden through `require("specialist_subagents").setup(opts)`
-in the user's `init.lua`. They never come from `delegate` input.
+optionally overridden through `setup(opts)`. A vendored install calls
+`require("specialist_subagents").setup(opts)` from its `init.lua`; a pack
+install passes a custom `load` function to `maki.pack.add` (see README,
+Configuration). Values never come from `delegate` input.
 
 `setup` merges only known keys whose types match the defaults. Unknown keys
 and type mismatches silently retain the defaults. An `opts` value that is not
@@ -288,7 +290,9 @@ limit how many targets a call can declare.
 Counts every target in one `delegate` invocation. A target beyond the cap is
 refused. `background = true` validation preflights every target before spawning,
 so budget and policy refusals are reported before the pending fan-out starts.
-The spawned run accounts for refused targets so each target counts exactly once.
+Targets refused at validation never reach the run and never consume run budget;
+the spawned run starts its count at 0, with each pending target counting once,
+fresh, in the run.
 
 **`iteration_cap`** — number
 

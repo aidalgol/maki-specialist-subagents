@@ -4,9 +4,14 @@
 
 -- Knobs for the specialist-subagents plugin.
 --
--- Plain table on purpose: maki rejects `register_options` from non-bundled
--- plugins. Override through `require("specialist_subagents.config").setup(opts)`
--- from init.lua, or edit the defaults here.
+-- Plain table on purpose: `maki.api.register_options` and the `plugins.<name>`
+-- config table are for plugins maki ships; for any other plugin, maki rejects
+-- the table and startup fails. Overrides go through `setup()` instead. A
+-- vendored or project .maki/ install calls
+-- `require("specialist_subagents").setup(opts)` from its init.lua (require
+-- only sees the calling config dir's lua/); a pack install passes
+-- maki.pack.add a custom `load` function, which runs as the package owner and
+-- can require this module.
 --
 -- Limits are enforced in code, never in prompt text. SECURITY.md documents
 -- each option's purpose, security role, and operational trade-offs.
@@ -16,8 +21,9 @@ local M = {
     -- unbounded simultaneous model work.
     max_active = 6,
 
-    -- Bound the specialists one tool call can start, counting every target,
-    -- so one delegate invocation cannot create unbounded work.
+    -- Bound the specialists one tool call can start; every target that
+    -- reaches the budget check counts once, so one delegate invocation
+    -- cannot create unbounded work.
     per_turn_budget = 16,
 
     -- Bound fix-and-review rounds per reviewer and scope so a disagreement
