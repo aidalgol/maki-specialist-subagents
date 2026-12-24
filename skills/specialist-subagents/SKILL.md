@@ -97,8 +97,9 @@ return {
   },
 
   -- Optional. Advisory globs shown to users, indicating which files this
-  -- specialist applies to. Also supplies the suggested reviewer for
-  -- UNCOVERED paths in the coverage audit.
+  -- specialist applies to. Also supplies the reviewers suggested for
+  -- UNCOVERED paths: every specialist with a matching review.files glob is
+  -- listed.
   review = { files = { "**/*.scss" } },
 
   -- Optional. Caps the fix <-> re-review rounds for reviews by this
@@ -292,10 +293,10 @@ Use this primer to choose valid dispatch kinds, scopes, claims, and budgets:
 - **Coverage audit.** A fan-out with review targets ends with one
   fan-out-level table listing each snapshot path, the reviewers that covered
   it, and their verdicts. A path no completed review covered is UNCOVERED,
-  with a suggested reviewer derived from `review.files` when one matches. A
-  completed review covers its paths even when its verdict is unparsed; an
-  unparsed verdict still satisfies no completion gate. Coverage and verdicts
-  guide completion; they are not a hard block.
+  with reviewers suggested from `review.files`: every specialist with a
+  matching glob is listed. A completed review covers its paths even when its
+  verdict is unparsed; an unparsed verdict still satisfies no completion gate.
+  Coverage and verdicts guide completion; they are not a hard block.
 - **Budgets.** Defaults: `max_active` 6 concurrent sessions shared across
   dispatches, with a same-sized semaphore per fan-out;
   `per_turn_budget` up to 16 targets passing the budget check per `delegate`

@@ -689,7 +689,10 @@ end
 -- (the per-path list of { specialist, verdict } entries collected by the
 -- coverage audit, newest first) or the legacy singular fields
 -- { path, specialist, verdict }.
--- `uncovered` is a list of { path, suggestion }.
+-- `uncovered` is a list of { path, suggestions }. `suggestions` is an
+-- optional list of { specialist, glob } candidates; all candidates render in
+-- one `[suggested: ...]` bracket, and the bracket is omitted when the list
+-- is nil or empty.
 function M.format_coverage(coverage, uncovered)
     local out = {}
     if coverage and #coverage > 0 then
@@ -715,8 +718,12 @@ function M.format_coverage(coverage, uncovered)
         out[#out + 1] = "UNCOVERED (changed files no dispatched scope covered):"
         for _, u in ipairs(uncovered) do
             local line = " " .. u.path
-            if u.suggestion then
-                line = line .. string.format("  [suggested: %s matches %s]", u.suggestion.specialist, u.suggestion.glob)
+            if u.suggestions and #u.suggestions > 0 then
+                local parts = {}
+                for _, s in ipairs(u.suggestions) do
+                    parts[#parts + 1] = string.format("%s matches %s", s.specialist, s.glob)
+                end
+                line = line .. "  [suggested: " .. table.concat(parts, ", ") .. "]"
             end
             out[#out + 1] = line
         end

@@ -1071,7 +1071,7 @@ end
 -- ---------------------------------------------------------------------------
 
 -- Which changed paths have review coverage after a fan-out, and which
--- are UNCOVERED (with a suggested reviewer from the catalog's
+-- are UNCOVERED (with suggested reviewers from the catalog's
 -- review.files hints). Returns (coverage rows, uncovered rows).
 local function coverage_audit(cwd, snap, results)
     -- One path can be covered by several specialists in a single fan-out;
@@ -1105,7 +1105,7 @@ local function coverage_audit(cwd, snap, results)
             if not c then
                 uncovered[#uncovered + 1] = {
                     path = f.path,
-                    suggestion = Git.suggest_for_path(catalog, f.path),
+                    suggestions = Git.suggest_for_path(catalog, f.path),
                 }
             end
         end
