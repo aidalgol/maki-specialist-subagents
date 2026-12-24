@@ -2,15 +2,17 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- Reviews the repository's CI and GitHub Actions configuration against the
--- CI security baseline in SECURITY.md. Keeps the .github/** glob to itself so
--- UNCOVERED suggestions stay deterministic.
+-- Reviews the repository's CI and GitHub Actions configuration, .gitmodules,
+-- and the external/luaunit submodule gitlink against the CI security baseline
+-- in SECURITY.md. .github/** belongs to this specialist, but technical-writer's
+-- **/*.md also matches Markdown under .github/; suggestions report every
+-- specialist with a matching review.files glob.
 return {
     name = "ci-security-engineer",
     type = "review",
-    description = "Reviews CI and GitHub Actions configuration for workflow-trigger, token-permission, script-injection, pinning, secrets, and PR supply-chain risks.",
+    description = "Reviews CI and GitHub Actions configuration, .gitmodules, and the external/luaunit submodule gitlink for workflow-trigger, token-permission, script-injection, pinning, secrets, pre-sandbox setup, and PR supply-chain risks.",
     instructions = "ci-security-engineer.md",
     model = { spec = "synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1214" },
     thinking = "xhigh",
-    review = { files = { ".github/**" } },
+    review = { files = { ".github/**", ".gitmodules", "external/luaunit" } },
 }

@@ -16,7 +16,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Setup actions (checkout, submodules, tool installs) run outside runseal;
+# Setup steps (checkout, submodule fetch, tool installs) run outside runseal;
 # only the repository-controlled lint and test commands are sandboxed.
 jobs:
   stylua:

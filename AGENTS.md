@@ -31,7 +31,7 @@ review. Every review dispatch runs a fresh specialist session.
   permission grants, argv/path/state injection, budgets.
 - `ci-security-engineer` — CI and GitHub Actions: workflow triggers, token
   permissions, script injection, action/image pinning, secrets exposure, and PR
-  supply-chain risks (`.github/**`).
+  supply-chain risks (`.github/**`, `.gitmodules`, `external/luaunit`).
 - `technical-writer` — prose against the red-hat technical writing style
   (`**/*.md`, `**/*.lua`, `**/*.bats`, `**/*.bash`, `justfile`, `**/*.toml`).
 - `test-engineer` — authors the LuaUnit specs in `spec/`; delegate test-writing

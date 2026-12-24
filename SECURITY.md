@@ -372,8 +372,9 @@ The `ci-security-engineer` specialist reviews changes against it.
 
 ### Scope
 
-The CI security surface is the checked-in configuration under `.github/`.
-Today that is `.github/workflows/ci.yml`.
+The CI security surface is the checked-in configuration under `.github/`, the
+`.gitmodules` file, and the `external/luaunit` submodule gitlink. Today that is
+`.github/workflows/ci.yml`, `.gitmodules`, and `external/luaunit`.
 
 ### Current controls
 
@@ -386,12 +387,18 @@ Today that is `.github/workflows/ci.yml`.
   pinned to digests.
 - `actions/checkout` runs with `persist-credentials: false`, so the checkout
   does not leave the token in the local git configuration.
-- Repository-controlled lint and test commands run under runseal with a
-  read-only filesystem limited to their needs and the network blocked. The
-  Docker jobs use `--network none`, `--cap-drop=ALL`,
+- Repository-controlled lint and test commands are sandboxed. The Markdown and
+  unit-test jobs run under runseal with a read-only filesystem limited to
+  their needs and the network blocked. The StyLua and REUSE jobs run in Docker
+  containers with `--network none`, `--cap-drop=ALL`,
   `--security-opt no-new-privileges`, and a read-only checkout mount.
-- Setup actions run outside the sandbox. This is an accepted risk: they are
-  pinned to commit SHAs and run before the repository-controlled commands.
+- Setup steps run outside those sandboxes. This exposure is an accepted risk:
+  setup actions are pinned to commit SHAs. Pre-sandbox `run:` steps are
+  repository-controlled and include the submodule fetch, which follows
+  `.gitmodules` and the `external/luaunit` gitlink; on a pull request, the PR
+  controls the checkout, `.gitmodules`, and that gitlink, so it chooses the URL
+  and commit the unsandboxed fetch retrieves. The change rules below keep those
+  changes reviewed.
 - Concurrency cancels superseded runs for the same workflow and ref.
 
 ### Change rules
@@ -402,6 +409,10 @@ Today that is `.github/workflows/ci.yml`.
   executes PR-head code with write tokens or secrets.
 - Pin new actions to full commit SHAs and new images to digests.
 - Justify any new token permission.
+- Justify any new or changed pre-sandbox `run:` step. Keep the command minimal
+  and run it outside the sandbox only when it cannot run inside it.
+- Justify any change to `.gitmodules` or a submodule gitlink. The pre-sandbox
+  submodule fetch retrieves the gitlink target.
 
 ### Non-goals
 
