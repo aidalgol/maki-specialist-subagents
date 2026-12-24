@@ -221,6 +221,8 @@ permission model.
 
 ## Installing the plugin
 
+This plugin requires Maki 0.8.2 or later.
+
 Global config:
 
 ```lua
