@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check formatting
-        run: docker run --rm --entrypoint /stylua --volume "$PWD:/data:ro" --workdir /data --network none --cap-drop=ALL --security-opt no-new-privileges johnnymorganz/stylua:2.7.0@sha256:772fd5ce187aac7d6ecf04db49ebce7f2a02273c7a4674f49c9d92c38aef1229 --check .
+        run: docker run --rm --entrypoint /stylua --volume "$PWD:/data:ro" --workdir /data --network none --cap-drop=ALL --security-opt no-new-privileges johnnymorganz/stylua:2.7.0@sha256:772fd5ce187aac7d6ecf04db49ebce7f2a02273c7a4674f49c9d92c38aef1229 --check . .maki
 
   rumdl:
     name: rumdl
