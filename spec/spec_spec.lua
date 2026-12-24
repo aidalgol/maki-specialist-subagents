@@ -29,7 +29,6 @@ function TestSpec:test_validate_minimal_review_definition_passes_with_defaults()
     lu.assertEquals(norm.instructions, "sample-reviewer.md")
     lu.assertEquals(norm.omit_agents_md, false)
     lu.assertEquals(norm.mcp, false)
-    lu.assertEquals(norm.delegate, nil)
     lu.assertEquals(norm.review.files, {})
     lu.assertEquals(norm.skills, {})
 end
@@ -110,42 +109,24 @@ function TestSpec:test_validate_review_files_globs()
     lu.assertEquals(Spec.validate(minimal({ review = { files = "**/*.md" } })), nil)
 end
 
-function TestSpec:test_validate_review_type_ignores_delegate_with_a_warning()
+-- The `delegate` key is no longer part of the definition contract: a stale
+-- `delegate` table now takes the generic unknown-key warning and does not
+-- stop the definition from loading.
+function TestSpec:test_validate_stale_delegate_key_warns_as_unknown()
     local norm, err, warnings = Spec.validate(minimal({ delegate = { reviews = true } }))
     lu.assertEquals(err, nil)
-    lu.assertEquals(norm.delegate, nil)
+    lu.assertEquals(norm.name, "sample-reviewer")
     lu.assertEquals(#warnings, 1)
-    lu.assertStrContains(warnings[1], "delegate is ignored")
-end
+    lu.assertStrContains(warnings[1], 'unknown key "delegate" (ignored)')
 
-function TestSpec:test_validate_implementation_delegate_defaults_and_validation()
-    local norm, err, warnings = Spec.validate(minimal({ type = "implementation" }))
-    lu.assertEquals(err, nil)
-    lu.assertEquals(norm.delegate, { reviews = false })
-    norm = Spec.validate(minimal({
+    local impl, impl_err, impl_warnings = Spec.validate(minimal({
         type = "implementation",
         delegate = { reviews = true },
     }))
-    lu.assertEquals(err, nil)
-    lu.assertEquals(norm.delegate.reviews, true)
-    lu.assertEquals(
-        Spec.validate(minimal({
-            type = "implementation",
-            delegate = { reviews = "yes" },
-        })),
-        nil
-    )
-    -- Legacy delegate.tasks keys still validate, warn as unknown keys, and
-    -- are dropped from the normalized delegate.
-    norm, err, warnings = Spec.validate(minimal({
-        type = "implementation",
-        delegate = { tasks = { "reviewer" } },
-    }))
-    lu.assertEquals(err, nil)
-    lu.assertEquals(norm.delegate, { reviews = false })
-    lu.assertEquals(norm.delegate.tasks, nil)
-    lu.assertEquals(#warnings, 1)
-    lu.assertStrContains(warnings[1], "delegate.tasks")
+    lu.assertEquals(impl_err, nil)
+    lu.assertEquals(impl.type, "implementation")
+    lu.assertEquals(#impl_warnings, 1)
+    lu.assertStrContains(impl_warnings[1], 'unknown key "delegate" (ignored)')
 end
 
 function TestSpec:test_validate_max_iterations()

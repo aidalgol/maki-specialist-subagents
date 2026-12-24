@@ -2,12 +2,11 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- The delegate pipeline, shared by the orchestrator tool and every nested
--- local delegate tool: resolve -> policy -> budgets -> claims -> review
--- dedup/join -> spawn -> report -> ledger.
+-- The delegate pipeline for the orchestrator tool: resolve -> policy ->
+-- budgets -> claims -> snapshot -> spawn -> report.
 --
--- Single-threaded coroutines keep the bookkeeping race-free; all disk writes
--- go through the ledger's atomic choke point.
+-- Single-threaded coroutines keep the bookkeeping race-free; every review
+-- dispatch runs a fresh session.
 
 -- Tolerant require: dotted name first; the file-relative sibling covers
 -- loaders that refuse dotted names (Luau-style require-by-string, maki's
@@ -21,7 +20,6 @@ end
 
 local Config = Compat.require("specialist_subagents.config", "./config")
 local Git = Compat.require("specialist_subagents.git", "./git")
-local Ledger = Compat.require("specialist_subagents.ledger", "./ledger")
 local Report = Compat.require("specialist_subagents.report", "./report")
 local Registry = Compat.require("specialist_subagents.registry", "./registry")
 local SB = Compat.require("specialist_subagents.session_builder", "./session_builder")
@@ -32,29 +30,127 @@ local M = {}
 -- Plugin-lifetime state. maki runs plugin Lua in one VM with cooperative
 -- coroutines, so plain tables are race-free for this bookkeeping.
 local State = {
-    ledgers = {}, -- cwd -> ledger state
     iterations = {}, -- iteration key -> { count, at }
     claims = {}, -- active task claims: { claims = {...}, owner = "..." }
     active = 0, -- concurrent specialist sessions
-    finished = {}, -- join key -> { result, at } for waiter handoff
     running = {}, -- dispatch id -> in-flight dispatch (see running_register)
     seq = 0, -- dispatch id counter (sync d-<n>, background bg-<n>)
 }
 
-local MAX_FINISHED = 50
-
--- The per-project ledger state, loaded once and cached for the plugin
--- lifetime (one Ledger.load_state per cwd).
-local function ledger_for(cwd)
-    if not State.ledgers[cwd] then
-        State.ledgers[cwd] = Ledger.load_state(cwd, Config.ledger_cap)
-    end
-    return State.ledgers[cwd]
-end
-
 local function now()
     return os.time()
 end
+
+-- Canonical scope identity: the scope's file paths sorted and joined with
+-- NUL separators, so any order of the same set yields the same key.
+local function scope_key(files)
+    local sorted = {}
+    for _, f in ipairs(files or {}) do
+        sorted[#sorted + 1] = f
+    end
+    table.sort(sorted, function(a, b)
+        return a < b
+    end)
+    return table.concat(sorted, "\0")
+end
+
+-- Per-(reviewer, scope) iteration bookkeeping, shared across turns for the
+-- plugin's lifetime with TTL expiry: this bounds repeated re-reviews on a
+-- scope (the fix-and-re-review loop). It does not bound per-implementer
+-- work: genuine per-implementer bounding would need a task-to-review
+-- linkage and is out of scope.
+local function iteration_key(reviewer, scope)
+    return table.concat({ reviewer, scope_key(scope) }, "\0")
+end
+
+-- The recorded round count for an iteration key: 0 when absent, and 0
+-- with the entry dropped once `now - rec.at` exceeds `ttl` (the cap
+-- resets after the TTL).
+local function count_iterations(it, key, now_t, ttl)
+    local rec = it[key]
+    if not rec then
+        return 0
+    end
+    if ttl and now_t and now_t - rec.at > ttl then
+        it[key] = nil
+        return 0
+    end
+    return rec.count
+end
+
+-- Increment (creating on first use) the round count for an iteration key
+-- and stamp it with `now_t`. Returns the new count.
+local function bump_iterations(it, key, now_t)
+    local rec = it[key]
+    if not rec then
+        rec = { count = 0, at = now_t or 0 }
+        it[key] = rec
+    end
+    rec.count = rec.count + 1
+    rec.at = now_t or 0
+    return rec.count
+end
+
+-- Claims: glob overlap detection for path claims. Over-approximates on
+-- purpose (warn-by-default), but compares literal prefix and suffix around
+-- wildcards so `src/*.lua` and `src/*.rs` do not collide.
+local function claim_parts(pattern)
+    local p = tostring(pattern)
+    local wildcard = p:find("[%*%?%[]")
+    local prefix, suffix
+    if wildcard then
+        prefix = p:sub(1, wildcard - 1)
+        local tail = p:sub(wildcard):gsub("%*", ""):gsub("%?", ""):gsub("%[.-%]", "")
+        suffix = tail
+    else
+        prefix = p
+        suffix = ""
+    end
+    return prefix, suffix
+end
+
+-- Whether two glob claims can match a common path: their literal
+-- prefixes must be prefix-compatible and their suffixes
+-- suffix-compatible (wildcard characters stripped). Deliberately
+-- over-approximates.
+local function claims_overlap(a, b)
+    local pa, sa = claim_parts(a)
+    local pb, sb = claim_parts(b)
+    local prefix_ok = pa:sub(1, #pb) == pb or pb:sub(1, #pa) == pa
+    local suffix_ok = #sa == 0 or #sb == 0 or sa:sub(-#sb) == sb or sb:sub(-#sa) == sa
+    return prefix_ok and suffix_ok
+end
+
+-- Find active sibling claims intersecting `claims`; `active` is a list of
+-- { claims = {...}, owner = "..." }. `skip`, when given, is a predicate
+-- `skip(sibling) -> boolean`; rows it accepts are ignored (used to exempt
+-- same-dispatch self-overlap).
+local function find_claim_conflicts(active, claims, skip)
+    local conflicts = {}
+    for _, sibling in ipairs(active or {}) do
+        if not (skip and skip(sibling)) then
+            for _, mine in ipairs(claims or {}) do
+                for _, theirs in ipairs(sibling.claims or {}) do
+                    if claims_overlap(mine, theirs) then
+                        conflicts[#conflicts + 1] = string.format(
+                            "path claim %q overlaps %q already claimed by %s",
+                            mine,
+                            theirs,
+                            sibling.owner or "another task"
+                        )
+                    end
+                end
+            end
+        end
+    end
+    return conflicts
+end
+
+M.iteration_key = iteration_key
+M.count_iterations = count_iterations
+M.bump_iterations = bump_iterations
+M.claims_overlap = claims_overlap
+M.find_claim_conflicts = find_claim_conflicts
 
 -- ---------------------------------------------------------------------------
 -- maki-backed plumbing
@@ -64,20 +160,6 @@ local function warn_log(msg)
     pcall(function()
         maki.log.warn("specialist-subagents: " .. msg)
     end)
-end
-
--- The parent chat session id, for the running-dispatch registry and the
--- background completion notify. Nil when the host does not expose one
--- (headless runs): background then refuses earlier, and action matching
--- falls back to an explicit `dispatch` id.
-local function session_id_of(ctx)
-    if type(ctx) ~= "table" and type(ctx) ~= "userdata" then
-        return nil
-    end
-    local ok, sid = pcall(function()
-        return ctx:session_id()
-    end)
-    return ok and type(sid) == "string" and sid or nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -103,8 +185,8 @@ end
 
 -- Validate and normalize one raw target table into the pipeline's shape
 -- (specialist, brief, validated kind, normalized scope, string-only
--- claims, force_review flag). Returns (target, nil), or (nil, error);
--- the kind defaults from the spec's type later, in the pipeline.
+-- claims). Returns (target, nil), or (nil, error); the kind defaults from
+-- the spec's type later, in the pipeline.
 local function normalize_target(raw)
     if type(raw) ~= "table" or type(raw.specialist) ~= "string" then
         return nil, "each target needs a specialist name"
@@ -128,7 +210,6 @@ local function normalize_target(raw)
             end
             return c
         end)(),
-        force_review = raw.force_review == true,
     },
         nil
 end
@@ -164,14 +245,11 @@ end
 
 -- Validate a `background = true` request. Pure: `headless` (no task UI to
 -- wake or notify, e.g. under `maki -p`) is computed by the caller. Returns
--- the rejection reason, or nil when background is allowed.
-function M.background_error(invoker, allow_background, headless)
+-- the rejection reason, or nil when background is allowed. Only the
+-- main-audience tool can dispatch, so no invoker check is needed.
+function M.background_error(allow_background, headless)
     if allow_background == false then
         return "background dispatches are disabled (allow_background = false)"
-    end
-    if invoker.name ~= "main" then
-        return "background dispatches are main-only: a nested delegate's tool call "
-            .. "must stay synchronous so its result reaches the specialist's own report"
     end
     if headless then
         return "background dispatches need the task UI (none here, e.g. under `maki -p`): "
@@ -180,16 +258,12 @@ function M.background_error(invoker, allow_background, headless)
     return nil
 end
 
--- Validate an `action` request. Pure. `status` is a read-only query and is
--- allowed from any invoker; `message`/`stop` act on live sessions and are
--- main-only, like task dispatches.
-function M.action_error(input, invoker)
+-- Validate an `action` request. Pure. The tool is registered for the main
+-- audience only, so status/message/stop are all main by construction.
+function M.action_error(input)
     local action = type(input) == "table" and input.action or nil
     if action ~= "status" and action ~= "message" and action ~= "stop" then
         return 'action must be "status", "message", or "stop"'
-    end
-    if action ~= "status" and invoker.name ~= "main" then
-        return 'action = "' .. action .. '" is main-only'
     end
     if action == "message" and (type(input.text) ~= "string" or input.text == "") then
         return 'action = "message" needs text'
@@ -213,18 +287,17 @@ end
 -- return before the counter is incremented, so they consume no budget;
 -- every target that reaches the budget check consumes exactly one count.
 -- See background_plan for the background budget contract (the run starts at 0).
-function M.validate_background_target(cwd, target, invoker, peek)
+function M.validate_background_target(cwd, target, peek)
     local spec, gerr = Registry.get(cwd, target.specialist)
     if not spec then
         return gerr or ("unknown specialist: " .. target.specialist)
     end
-    local _, perr = M.check_policy(target, spec, invoker)
+    local kind, perr = M.check_policy(target, spec)
     if perr then
         return perr
     end
-    local kind = target.kind or (spec.type == "review" and "review" or "task")
     if kind == "task" and #target.claims > 0 and Config.strict_claims then
-        local conflicts = Ledger.find_claim_conflicts(State.claims, target.claims, M._self_overlap_skip(target))
+        local conflicts = find_claim_conflicts(State.claims, target.claims, M._self_overlap_skip(target))
         if #conflicts > 0 then
             return "strict_claims: " .. conflicts[1]
         end
@@ -247,12 +320,12 @@ end
 -- refusal never reached the run, so it never counts toward the run's
 -- budget; the pending targets all passed a cumulative `peek` <= budget, and
 -- each counts once, fresh, in the run.
-function M.background_plan(cwd, targets, invoker)
+function M.background_plan(cwd, targets)
     local peek = { used = 0 }
     local pending = {}
     local refused = {}
     for _, target in ipairs(targets) do
-        local verr = M.validate_background_target(cwd, target, invoker, peek)
+        local verr = M.validate_background_target(cwd, target, peek)
         if verr then
             refused[#refused + 1] = {
                 specialist = target.specialist,
@@ -422,71 +495,34 @@ end
 -- Policy engine
 -- ---------------------------------------------------------------------------
 
-local function chain_names(chain)
-    local set = {}
-    for _, hop in ipairs(chain or {}) do
-        set[hop.name] = true
-    end
-    return set
+-- The default kind for a target: review-type specialists run as reviews.
+-- One definition, shared by check_policy and the result tables.
+local function default_kind(target, spec)
+    return target.kind or (spec.type == "review" and "review" or "task")
 end
 
--- Validate one target against the invoker's policy. Returns (kind, error).
-function M.check_policy(target, spec, invoker)
-    local names = chain_names(invoker.chain)
-    if names[target.specialist] then
-        return nil, "delegation cycle: " .. target.specialist .. " is already in the invocation chain"
-    end
-    if invoker.name == target.specialist then
-        return nil, "delegation cycle: " .. target.specialist .. " cannot delegate to itself"
-    end
-
-    local kind = target.kind or (spec.type == "review" and "review" or "task")
-    local depth = #invoker.chain + 1
-
-    if kind == "consult" then
-        -- Consults are main-only in v1: nested delegate schemas never offer the
-        -- kind, and check_policy refuses it from any non-main invoker. No depth
-        -- cap is needed (consults cannot nest and build no delegate tool).
-        if invoker.name ~= "main" then
-            return nil, "consultations are main-only"
-        end
-        return kind, nil
-    end
-
-    -- Kind/type consistency. Review-type specialists are leaves and can only
-    -- run as reviews; and from a nested session, only review-type targets are
-    -- on offer, so kind relabelling cannot re-open nested task dispatch by
-    -- dressing an implementation specialist up as kind = "review".
-    if spec.type == "review" and kind ~= "review" then
-        return nil, target.specialist .. ' is a review-type specialist; only kind = "review" dispatches are valid'
-    end
-    if invoker.name ~= "main" and kind == "review" and spec.type ~= "review" then
+-- Validate one target against policy. Returns (kind, error). Specialists
+-- never dispatch, so policy checks only kind/type consistency. A consult
+-- runs on either type: the kind selects the advisory read-only envelope,
+-- so it is exempt from the review-type rule.
+function M.check_policy(target, spec)
+    local kind = default_kind(target, spec)
+    -- normalize_target admits only review/task/consult, so a review-type
+    -- specialist dispatched as anything but a review or a consult is a task.
+    if kind == "task" and spec.type == "review" then
         return nil,
-            "nested dispatches may only target review-type specialists: route implementation work through the orchestrator"
-    end
-
-    if kind == "review" then
-        if depth > Config.review_max_depth then
-            return nil, string.format("review depth %d exceeds review_max_depth %d", depth, Config.review_max_depth)
-        end
-    else
-        -- task requests are main-only: cross-discipline routing is the
-        -- orchestrator's job (fan-out); a specialist only ever reports gaps back.
-        if invoker.name ~= "main" then
-            return nil,
-                "task dispatches are main-only: route cross-discipline work through the orchestrator, not a nested dispatch"
-        end
+            target.specialist .. ' is a review-type specialist; only kind = "review" or a consult dispatch is valid'
     end
     return kind, nil
 end
 
 -- ---------------------------------------------------------------------------
--- Scope snapshots and review dedup
+-- Scope snapshots
 -- ---------------------------------------------------------------------------
 
 -- Snapshot for basis = "plan": the ready plan file's content as a
--- single-file scope (fingerprinted, with the content as diff text).
--- Returns (snapshot, nil), or (nil, error) when no ready plan exists.
+-- single-file scope (with the content as diff text). Returns
+-- (snapshot, nil), or (nil, error) when no ready plan exists.
 local function plan_snapshot(cwd)
     local ok, plan = pcall(function()
         return maki.plan.read({})
@@ -499,7 +535,7 @@ local function plan_snapshot(cwd)
         base_oid = nil,
         git = false,
         plan = true,
-        files = { { path = rel, fingerprint = Git.fnv1a(plan.content), untracked = true } },
+        files = { { path = rel, untracked = true } },
         diff_text = plan.content,
     },
         nil
@@ -522,7 +558,7 @@ local function norm_abs(p)
 end
 
 -- Pure containment guard on a normalized absolute path (exported for
--- tests, like M._store_finished). Belt-and-braces on top of
+-- tests). Belt-and-braces on top of
 -- Git.validate_relpath (which already rejects `..` and leading dashes):
 -- re-checks that the lexically-normalized absolute path really sits
 -- inside the project root, so absolute or symlinked-out paths cannot
@@ -576,7 +612,8 @@ end
 -- Snapshot for basis = "files": explicit model-supplied paths/globs resolved
 -- against the working tree via maki.fs.glob (gitignore-respecting), not a
 -- filter over the git-changed set. Every path is containment-checked and the
--- set is capped at Config.review_files_cap before any fs use.
+-- glob union is capped at Config.review_files_cap after resolution, before
+-- the content reads.
 local function files_snapshot(cwd, scope)
     if not scope.files or #scope.files == 0 then
         return nil, 'basis = "files" needs scope.files'
@@ -626,8 +663,8 @@ local function files_snapshot(cwd, scope)
         warnings[#warnings + 1] = msg
     end
 
-    -- Fingerprints hash on-disk content; the diff text is assembled through
-    -- the shared snapshot cap (per-file 20000, total 60000).
+    -- The diff text is assembled through the shared snapshot cap (per-file
+    -- 20000, total 60000).
     local kept = {}
     local records = {}
     for _, f in ipairs(files) do
@@ -637,7 +674,7 @@ local function files_snapshot(cwd, scope)
         if not ok_read or type(content) ~= "string" then
             warnings[#warnings + 1] = "unreadable file skipped: " .. f.path
         else
-            kept[#kept + 1] = { path = f.path, fingerprint = Git.fnv1a(content), untracked = true }
+            kept[#kept + 1] = { path = f.path, untracked = true }
             records[#records + 1] = { path = f.path, diff = content }
         end
     end
@@ -663,16 +700,15 @@ local function changed_snapshot(cwd, scope)
     if scope.basis == "files" then
         return files_snapshot(cwd, scope)
     end
-    local snap = Git.changed_snapshot(cwd, nil)
+    local snap = Git.changed_snapshot(cwd)
     local records = {}
     for _, f in ipairs(snap.files) do
         local diff
         if snap.git and snap.base_oid and not f.untracked then
             local d, derr = Git.file_diff(cwd, f.path)
             if not d then
-                -- the review set was already fixed by the snapshot; a diff
-                -- that failed to read must not silently fingerprint as
-                -- empty, so record it and continue with an empty section
+                -- the review set was already fixed by the snapshot; record
+                -- the read failure and continue with an empty section
                 warn_log("file diff failed for " .. tostring(f.path) .. ": " .. tostring(derr))
                 diff = ""
             else
@@ -695,199 +731,37 @@ local function changed_snapshot(cwd, scope)
     return snap, nil
 end
 
--- Per-file review outcomes (fresh, cached, or joined) for one target.
--- Returns files = { { path, fingerprint, cached_entry? } }.
-local function resolve_review_files(state, target, spec, snap, force_review)
-    local scoped
+-- Filter a snapshot to one target's review scope, returning the scoped file
+-- records. files-basis snapshots are already resolved to the explicit path
+-- set by maki.fs.glob, so re-filtering through the plugin's glob matcher
+-- would only risk a semantic mismatch.
+local function scope_snapshot_files(target, snap)
     if target.scope.basis == "files" then
-        -- files-basis snapshots are already resolved to the explicit path set by
-        -- maki.fs.glob; re-filtering through this plugin's glob matcher would
-        -- only risk a semantic mismatch
-        scoped = {}
+        local out = {}
         for _, f in ipairs(snap.files) do
-            scoped[#scoped + 1] = f.path
+            out[#out + 1] = f
         end
-    else
-        scoped = Git.filter_by_globs(
-            (function()
-                local paths = {}
-                for _, f in ipairs(snap.files) do
-                    paths[#paths + 1] = f.path
-                end
-                return paths
-            end)(),
-            target.scope.files
-        )
+        return out
     end
     local by_path = {}
+    local paths = {}
     for _, f in ipairs(snap.files) do
         by_path[f.path] = f
+        paths[#paths + 1] = f.path
     end
-    local scoped_rows = {}
-    for _, path in ipairs(scoped) do
+    local out = {}
+    for _, path in ipairs(Git.filter_by_globs(paths, target.scope.files)) do
         local f = by_path[path]
         if f then
-            scoped_rows[#scoped_rows + 1] = { path = path, fingerprint = f.fingerprint }
+            out[#out + 1] = f
         end
     end
-    -- The review context is the full scope the reviewer sees (fresh and
-    -- cached files alike), computed before cache resolution: it depends on the
-    -- scope, not on what the cache happens to hold.
-    local context = Ledger.context_key(scoped_rows)
-    local out, cached = {}, {}
-    for _, row in ipairs(scoped_rows) do
-        local entry = nil
-        if not force_review then
-            entry = Ledger.lookup(state, spec.name, row.path, row.fingerprint, context)
-            if entry and not entry.verdict then
-                -- an unparsable review satisfies nothing, the cache included:
-                -- combined_verdict defaults to approve, so a verdict-less cached
-                -- entry would approve unchanged files without any review
-                entry = nil
-            end
-        end
-        out[#out + 1] = { path = row.path, fingerprint = row.fingerprint, cached = entry }
-        if entry then
-            cached[#cached + 1] = entry
-        end
-    end
-    return out, cached, context
-end
-
--- Merge per-file ledger entries into one changeset verdict: the worst
--- verdict wins (request-changes beats approve), findings and summaries
--- are prefixed with their file's path. Returns (verdict, findings,
--- summary-or-nil); defaults to approve for an empty entry list.
-local function combined_verdict(entries)
-    local verdict = "approve"
-    local findings = {}
-    local n = 0
-    local summary = {}
-    for _, e in ipairs(entries) do
-        if e.verdict == "request-changes" then
-            verdict = "request-changes"
-        end
-        for _, f in ipairs(e.findings or {}) do
-            n = n + 1
-            findings[#findings + 1] = { n = n, text = "[" .. e.path .. "] " .. f.text }
-        end
-        if e.summary then
-            summary[#summary + 1] = "[" .. e.path .. "] " .. e.summary
-        end
-    end
-    return verdict, findings, (#summary > 0 and table.concat(summary, "; ") or nil)
-end
-
-local function set_in_flight(state, key, spec, files, fingerprint)
-    local rec = {
-        specialist = spec.name,
-        files = files,
-        fingerprint = fingerprint,
-        started_at = now(),
-    }
-    Ledger.in_flight_put(state, key, rec)
-    return rec
-end
-
--- Recent-finished handoff for waiters that missed the in-flight window.
--- Lives on the plugin-lifetime State, never on the per-project ledger state
--- (which has no finished table).
-local function store_finished(key, result)
-    State.finished[key] = { result = result, at = now() }
-    -- bound the table
-    local keys = {}
-    for k in pairs(State.finished) do
-        keys[#keys + 1] = k
-    end
-    if #keys > MAX_FINISHED then
-        table.sort(keys, function(a, b)
-            return (State.finished[a].at or 0) < (State.finished[b].at or 0)
-        end)
-        for i = 1, #keys - MAX_FINISHED do
-            State.finished[keys[i]] = nil
-        end
-    end
+    return out
 end
 
 -- ---------------------------------------------------------------------------
 -- Per-target pipeline
 -- ---------------------------------------------------------------------------
-
--- Wait for an identical in-flight review to finish. Host-side half of the
--- join: the polling loop sleeps through maki.async, so it lives below the
--- plumbing line, next to its only caller (run_target_body). Returns
--- (result, joined) or (nil, false) when the in-flight entry disappeared
--- without a result. Bounded: a wedged entry must not deadlock siblings.
-local MAX_JOIN_WAIT_MS = 150000
-local function join_in_flight(state, key)
-    local waited = 0
-    while waited < MAX_JOIN_WAIT_MS do
-        local rec = Ledger.in_flight_get(state, key)
-        if rec and rec.result then
-            return rec.result, true
-        end
-        if not rec then
-            -- purged: check the recent-finished handoff, else give up
-            local fin = State.finished[key]
-            if fin and now() - fin.at <= 120 then
-                return fin.result, true
-            end
-            return nil, false
-        end
-        local ok_sleep = pcall(maki.async.sleep, 250)
-        if not ok_sleep then
-            -- the host refused the wait (shutdown): give up rather than
-            -- spin hot on the in-flight entry
-            return nil, false
-        end
-        waited = waited + 250
-    end
-    return nil, false
-end
-
--- Record the session's review outcome for every scoped file under the
--- session's review context. The reviewer sees the full scope (file list plus
--- diff), so the fresh verdict covers every scoped file, including ones that
--- also had cached entries. The fresh entries supersede the cached ones for
--- identical later dispatches, while the cached entries remain under their
--- recorded context, because nothing is overwritten across contexts.
-local function record_ledger(state, spec, files, parsed, cwd, context)
-    local ts = now()
-    for _, f in ipairs(files) do
-        Ledger.record(state, {
-            specialist = spec.name,
-            path = f.path,
-            fingerprint = f.fingerprint,
-            context = context,
-            verdict = parsed.verdict, -- nil when unparsable: satisfies nothing
-            findings = parsed.findings,
-            summary = parsed.summary,
-            raw = parsed.raw and parsed.raw:sub(1, 4000) or nil,
-            ts = ts,
-        }, Config.ledger_cap)
-    end
-    local _, perr = Ledger.persist(state, cwd)
-    if perr then
-        -- the review already happened; losing its ledger entries silently would
-        -- only surface later as surprise re-reviews
-        warn_log("ledger persist failed: " .. tostring(perr))
-    end
-end
-
--- Partial cache hit: keep the cached verdicts' contribution to the warning
--- (and to coverage, via the cached entries the caller keeps), but do NOT
--- replay cached findings into the result. Findings are changeset-level free
--- text stored on every per-file ledger entry, so a cached finding's subject
--- may well be the one file that changed. Only a full-cache hit makes replay
--- sound: a hit requires every file's fingerprint AND the review context (the
--- hash over the whole scoped file set) to match, so every replayed verdict
--- was rendered by a review that saw exactly this combination of file
--- contents — no replay can combine verdicts from different reviews.
-local function apply_partial_cache(result, files, cached_entries)
-    local cv = combined_verdict(cached_entries)
-    result.warnings[#result.warnings + 1] =
-        string.format("%d of %d file(s) returned cached verdicts (%s)", #cached_entries, #files, cv)
-end
 
 local function spec_cap(spec)
     return spec.max_iterations or Config.iteration_cap
@@ -931,42 +805,13 @@ M._self_overlap_skip = function(target)
     end
 end
 
--- Review-type targets a nested delegate tool may call, offered only when
--- the invoker sets `delegate = { reviews = true }`. The generated
--- description enumerates exactly these.
-local function nested_allowed_targets(cwd, spec)
-    local catalog = Registry.catalog(cwd)
-    local allowed = {}
-    if spec.delegate and spec.delegate.reviews then
-        for name, s in pairs(catalog) do
-            if s.type == "review" then
-                allowed[#allowed + 1] = {
-                    name = name,
-                    kind = "review",
-                    default_kind = "review",
-                    description = s.description,
-                }
-            end
-        end
-    end
-    table.sort(allowed, function(a, b)
-        if a.name ~= b.name then
-            return a.name < b.name
-        end
-        return a.kind < b.kind
-    end)
-    return allowed
-end
-
--- The per-target pipeline: resolve spec -> policy -> budgets -> snapshot
--- -> review dedup/join -> claims -> open session -> prompt -> record.
--- Fills in and returns the caller-owned `result` table as it goes; policy
--- refusals set status "refused" with an error, transport failures set
--- "failed" or "cancelled". One exception: a joined in-flight review
--- returns a detached copy of the joined result instead. Raises propagate
+-- The per-target pipeline: resolve spec -> policy -> budgets -> snapshot ->
+-- claims -> open session -> prompt. Fills in and returns the caller-owned
+-- `result` table as it goes; policy refusals set status "refused" with an
+-- error, transport failures set "failed" or "cancelled". Raises propagate
 -- to run_target, which owns the result table and can therefore purge
 -- whatever bookkeeping the body registered before dying.
-local function run_target_body(ctx, target, invoker, call, result)
+local function run_target_body(ctx, target, call, result)
     local cwd = call.cwd
     local spec, gerr, gwarnings = Registry.get(cwd, target.specialist)
     if not spec then
@@ -977,9 +822,9 @@ local function run_target_body(ctx, target, invoker, call, result)
     for _, w in ipairs(gwarnings or {}) do
         result.warnings[#result.warnings + 1] = w
     end
-    result.kind = target.kind or (spec.type == "review" and "review" or "task")
+    result.kind = default_kind(target, spec)
 
-    local kind, perr = M.check_policy(target, spec, invoker)
+    local kind, perr = M.check_policy(target, spec)
     if not kind then
         result.status = "refused"
         result.error = perr
@@ -1004,8 +849,8 @@ local function run_target_body(ctx, target, invoker, call, result)
 
     -- iteration cap (fix<->re-review ping-pong guard)
     if kind == "review" then
-        local it_key = Ledger.iteration_key(invoker.name, spec.name, target.scope.files)
-        local count = Ledger.count_iterations(State.iterations, it_key, now(), Config.iteration_ttl)
+        local it_key = iteration_key(spec.name, target.scope.files)
+        local count = count_iterations(State.iterations, it_key, now(), Config.iteration_ttl)
         local cap = spec_cap(spec)
         if count >= cap then
             result.status = "refused"
@@ -1019,8 +864,7 @@ local function run_target_body(ctx, target, invoker, call, result)
         end
     end
 
-    -- snapshot + review dedup (consults have no review contract: no snapshot,
-    -- no ledger, no fingerprints)
+    -- snapshot (consults have no review contract: no snapshot)
     local snap, snap_err
     if kind ~= "consult" then
         snap, snap_err = changed_snapshot(cwd, target.scope)
@@ -1033,18 +877,8 @@ local function run_target_body(ctx, target, invoker, call, result)
             result.warnings[#result.warnings + 1] = w
         end
     end
-    local state = ledger_for(cwd)
-    local files = {}
-    local cached_entries = {}
-    local review_context = nil
     if kind == "review" then
-        local scoped_files, cached, context = resolve_review_files(state, target, spec, snap, target.force_review)
-        files, cached_entries, review_context = scoped_files, cached, context
-        -- force_review skipped the cache lookup: say so on the row, or a
-        -- forced re-run is indistinguishable from a first review.
-        if target.force_review then
-            result.forced = true
-        end
+        local files = scope_snapshot_files(target, snap)
         for _, f in ipairs(files) do
             result.scope_files[#result.scope_files + 1] = f.path
         end
@@ -1054,55 +888,11 @@ local function run_target_body(ctx, target, invoker, call, result)
             result.summary = "nothing to review: no changed files matched the scope"
             return result
         end
-        if #cached_entries == #files then
-            -- all files have fresh entries under the session's context -> done, no
-            -- session; sound because a hit already proves every verdict was
-            -- rendered against exactly this scope combination
-            local verdict, findings, summary = combined_verdict(cached_entries)
-            result.status = "done"
-            result.cached = true
-            result.verdict = verdict
-            result.findings = findings
-            result.summary = (summary or "")
-                .. " [CACHED REVIEW: every file in scope already has a fresh entry; force_review = true re-runs]"
-            result.tokens = { input = 0, output = 0 }
-            return result
-        end
-        -- partial cache: cached entries feed the warning below (and coverage via
-        -- the caller); the reviewer still sees and re-reviews the full scope, so
-        -- every scoped file is re-recorded under the session's context
-        if #cached_entries > 0 then
-            apply_partial_cache(result, files, cached_entries)
-        end
-
-        -- in-flight join per (specialist, file-set, fingerprint)
-        local fingerprints = {}
-        for _, f in ipairs(files) do
-            fingerprints[#fingerprints + 1] = f.fingerprint
-        end
-        local jkey = Ledger.join_key(spec.name, result.scope_files, Git.fnv1a(table.concat(fingerprints, "\0")))
-        local existing = Ledger.in_flight_get(state, jkey)
-        if existing and not existing.result then
-            local jres, joined = join_in_flight(state, jkey)
-            if jres and joined then
-                -- the same parsed result, without mutating the original caller's copy
-                local copy = {}
-                for k, v in pairs(jres) do
-                    copy[k] = v
-                end
-                copy.joined = true
-                copy.cached = nil
-                return copy
-            end
-            -- in-flight vanished without a result (error/Esc purge): run fresh
-        end
-        set_in_flight(state, jkey, spec, result.scope_files, Git.fnv1a(table.concat(fingerprints, "\0")))
-        result._join_key = jkey
     end
 
     -- claims: task requests record glob claims and check active siblings
     if kind == "task" and #target.claims > 0 then
-        local conflicts = Ledger.find_claim_conflicts(State.claims, target.claims, M._self_overlap_skip(target))
+        local conflicts = find_claim_conflicts(State.claims, target.claims, M._self_overlap_skip(target))
         for _, c in ipairs(conflicts) do
             if Config.strict_claims then
                 result.status = "refused"
@@ -1117,30 +907,6 @@ local function run_target_body(ctx, target, invoker, call, result)
     end
 
     -- spawn
-    local invocation = {
-        chain = invoker.chain,
-        depth = #invoker.chain + 1,
-        brief = target.brief,
-    }
-    local local_tools
-    if kind == "task" and spec.delegate and spec.delegate.reviews then
-        local allowed = nested_allowed_targets(cwd, spec)
-        local child_invoker = {
-            name = spec.name,
-            chain = (function()
-                local c = {}
-                for _, hop in ipairs(invoker.chain) do
-                    c[#c + 1] = hop
-                end
-                c[#c + 1] = { name = spec.name, kind = kind }
-                return c
-            end)(),
-        }
-        local_tools = SB.build_local_delegate(ctx, child_invoker, allowed, function(input, inner_invoker)
-            return M.handle(ctx, input, inner_invoker or child_invoker, call)
-        end)
-    end
-
     -- hold the concurrency slot across open + prompt; released on every
     -- path, a raise included (_slot_held tells run_target's purge)
     State.active = State.active + 1
@@ -1148,32 +914,35 @@ local function run_target_body(ctx, target, invoker, call, result)
     -- Snapshot the chat's subagent tasks before opening, so the new session
     -- can be attributed for the permission relay. Exact when differently named
     -- specialists open concurrently; two sessions with the SAME name + kind
-    -- opening between one snapshot and the next can pick up each other's id
-    -- (same meta either way, and adopt()/identify re-verify against the live
-    -- task list before any relay).
+    -- and the same foreground or background form opening between one snapshot
+    -- and the next can still pick up each other's id (same meta either way,
+    -- and adopt()/identify re-verify against the live task list before any
+    -- relay). When maki.agent.list is available, track_new and task_id_for
+    -- match candidate ids against the ctx-less sessions it reports, so
+    -- concurrently opened foreground and background sessions with the same
+    -- name and kind cannot swap ids and flags; background attribution fails
+    -- closed when classification is unavailable.
     local listed_before = Permissions.snapshot_ids(ctx)
-    local sess, oerr = SB.open_session(ctx, spec, kind, invocation, cwd, local_tools, call.bg_session)
+    local sess, oerr = SB.open_session(ctx, spec, kind, cwd, call.bg_session)
     if not sess then
         State.active = math.max(0, State.active - 1)
         result._slot_held = nil
         result.status = "failed"
         result.error = "session open failed: " .. tostring(oerr)
-        if result._join_key then
-            Ledger.in_flight_pop(state, result._join_key)
-        end
         if result._claim_registered then
             drop_claim(result._claim_row)
         end
         return result
     end
 
-    -- Attribute the live session so its permission prompts can be relayed to
-    -- the user; untracked on every close path below.
-    local session_key = Permissions.track_new(ctx, listed_before, spec.name, kind)
+    -- Attribute the live session so background permission prompts can be
+    -- relayed to the user; untracked on every close path below.
+    local is_background = type(call.bg_session) == "string" and #call.bg_session > 0
+    local session_key = Permissions.track_new(ctx, listed_before, spec.name, kind, is_background)
     -- The same attribution, ungated by permission_relay: the task id drives
     -- the `action = "message"` notify fallback and the requested compaction,
     -- both of which work with the relay off.
-    local task_id = session_key or Permissions.task_id_for(ctx, listed_before, spec.name, kind)
+    local task_id = session_key or Permissions.task_id_for(ctx, listed_before, spec.name, kind, is_background)
 
     -- Publish the live session on the dispatch's registry row so a
     -- `delegate { action = "message" | "stop" }` call can reach it while
@@ -1183,21 +952,24 @@ local function run_target_body(ctx, target, invoker, call, result)
         M.running_attach(target._dispatch.id, target._dispatch.idx, sess, task_id, kind)
     end
 
-    -- brief: self-contained task + identity + (reviews) changed files + diff
-    local brief = table.concat({
-        string.format("Task from %s (%s dispatch):", invoker.name, kind),
-        target.brief,
-    }, "\n\n")
+    -- Build the dispatch prompt from the tagged brief, adding the scope file
+    -- list and diff text for reviews.
+    local scope_text, diff_text
     if kind == "review" then
-        local paths = {}
-        for _, f in ipairs(result.scope_files) do
-            paths[#paths + 1] = "- " .. f
+        local paths, more = Report.render_scope_files(result.scope_files)
+        local lines = {}
+        for _, p in ipairs(paths) do
+            lines[#lines + 1] = "- " .. p
         end
-        brief = brief .. "\n\nFiles in review scope:\n" .. table.concat(paths, "\n")
+        if more ~= "" then
+            lines[#lines + 1] = more
+        end
+        scope_text = table.concat(lines, "\n")
         if snap.diff_text and #snap.diff_text > 0 then
-            brief = brief .. "\n\nCurrent diff:\n" .. snap.diff_text
+            diff_text = snap.diff_text
         end
     end
+    local brief = SB.dispatch_brief(kind, target.brief, scope_text, diff_text)
 
     -- prompt: close on every path; the slot is held for the session lifetime
     local res, prompt_err
@@ -1229,9 +1001,6 @@ local function run_target_body(ctx, target, invoker, call, result)
     if not res or prompt_err then
         result.status = (prompt_err == "cancelled" or prompt_err == "stopped by user") and "cancelled" or "failed"
         result.error = "prompt failed: " .. tostring(prompt_err)
-        if result._join_key then
-            Ledger.in_flight_pop(state, result._join_key)
-        end
         return result
     end
 
@@ -1248,18 +1017,9 @@ local function run_target_body(ctx, target, invoker, call, result)
         end
         result.summary = parsed.summary
         result.raw = res.text
-        if result._join_key then
-            local rec = Ledger.in_flight_get(state, result._join_key)
-            if rec then
-                rec.result = result
-            end
-            store_finished(result._join_key, result)
-            Ledger.in_flight_pop(state, result._join_key)
-        end
-        record_ledger(state, spec, files, parsed, cwd, review_context)
     elseif kind == "consult" then
-        -- no ledger, no fingerprints, no iteration bump: the answer is the
-        -- deliverable and comes back as the report
+        -- no snapshot, no iteration bump: the answer is the deliverable and
+        -- comes back as the report
         result.status = "done"
         result.summary = res.text and res.text:sub(1, Config.consult_summary_cap) or nil
         result.raw = res.text
@@ -1270,37 +1030,32 @@ local function run_target_body(ctx, target, invoker, call, result)
     end
 
     if kind == "review" then
-        local it_key = Ledger.iteration_key(invoker.name, spec.name, target.scope.files)
-        Ledger.bump_iterations(State.iterations, it_key, now())
+        local it_key = iteration_key(spec.name, target.scope.files)
+        bump_iterations(State.iterations, it_key, now())
     end
 
     return result
 end
 
--- Contain a pipeline raise: whatever bookkeeping the body registered
--- before dying (concurrency slot, in-flight join entry, claim row) is
--- purged, so joiners are not wedged until MAX_JOIN_WAIT_MS and the claim
--- row cannot outlive the dispatch. The error then propagates to the
--- fan-out's pcall, which reports the target as a pipeline failure.
-local function run_target(ctx, target, invoker, call)
+-- Contain a pipeline raise: whatever bookkeeping the body registered before
+-- dying (concurrency slot, claim row) is purged, so the claim row cannot
+-- outlive the dispatch. The error then propagates to the fan-out's pcall,
+-- which reports the target as a pipeline failure.
+local function run_target(ctx, target, call)
     local result = {
         specialist = target.specialist,
         kind = target.kind,
         brief = target.brief,
-        chain = invoker.chain,
         warnings = {},
         scope_files = {},
         claims = target.claims,
         status = "failed",
     }
-    local ok, body_result = pcall(run_target_body, ctx, target, invoker, call, result)
+    local ok, body_result = pcall(run_target_body, ctx, target, call, result)
     if not ok then
         if result._slot_held then
             result._slot_held = nil
             State.active = math.max(0, State.active - 1)
-        end
-        if result._join_key then
-            Ledger.in_flight_pop(ledger_for(call.cwd), result._join_key)
         end
         if result._claim_registered then
             drop_claim(result._claim_row)
@@ -1308,9 +1063,6 @@ local function run_target(ctx, target, invoker, call)
         end
         error(body_result, 0)
     end
-    -- The joined-review path returns a detached copy of the in-flight
-    -- result instead of filling `result` in; prefer whatever the body
-    -- returned.
     return body_result or result
 end
 
@@ -1324,8 +1076,7 @@ end
 local function coverage_audit(cwd, snap, results)
     -- One path can be covered by several specialists in a single fan-out;
     -- collect them per path instead of last-writer-wins. Iterating in reverse
-    -- puts later-dispatched targets first, the nearest thing to "newest first"
-    -- the aggregate result list has (the ts-ordered view is reviews_lookup).
+    -- puts later-dispatched targets first.
     local covered = {}
     for i = #results, 1, -1 do
         local r = results[i]
@@ -1336,7 +1087,7 @@ local function coverage_audit(cwd, snap, results)
                     list = {}
                     covered[p] = list
                 end
-                list[#list + 1] = { specialist = r.specialist, verdict = r.verdict, cached = r.cached }
+                list[#list + 1] = { specialist = r.specialist, verdict = r.verdict }
             end
         end
     end
@@ -1367,10 +1118,11 @@ end
 -- ---------------------------------------------------------------------------
 
 -- Shared post-gather tail: compact per-target results into input order,
--- format the aggregate, and run the review coverage audit. The synchronous
--- and background completion paths both call this so they cannot drift.
--- Returns (text, ordered).
-local function aggregate_text(cwd, targets, results)
+-- format the aggregate, run the review coverage audit, append any refused
+-- targets (background validation refusals), and append the review reporting
+-- footer. The synchronous and background completion paths both call this so
+-- they cannot drift. Returns (text, ordered).
+local function aggregate_text(cwd, targets, results, refused)
     -- compact results into input order
     local ordered = {}
     for i in ipairs(targets) do
@@ -1423,13 +1175,17 @@ local function aggregate_text(cwd, targets, results)
         end
     end
 
-    return text, ordered
+    if refused and #refused > 0 then
+        local ref = Report.format_aggregate(refused)
+        text = text .. "\n\nRefused at validation (no session opened):\n" .. ref
+    end
+    return text .. Report.reporting_footer(ordered), ordered
 end
 
 -- ---------------------------------------------------------------------------
 -- Host helpers for live specialist sessions (all pcall-guarded, best effort:
--- a hostile or pre-0.7.3 host that lacks the API degrades to "delivered
--- nothing", never to an error escaping the tool handler)
+-- a hostless (spec) environment or a host that lacks the API degrades to
+-- "delivered nothing", never to an error escaping the tool handler)
 -- ---------------------------------------------------------------------------
 
 -- Is this task id a live task entry of OURS, i.e. a sub session this plugin
@@ -1520,15 +1276,15 @@ function M.request_compact(parent_session, task_id)
 end
 
 -- The action = "status" | "message" | "stop" handler: query or reach the
--- specialists of in-flight dispatches opened by the caller's session
--- (message/stop are main-only, enforced by action_error). Returns
--- (text, is_error).
-function M.handle_action(ctx, input, invoker)
-    local aerr = M.action_error(input, invoker)
+-- specialists of in-flight dispatches opened by the caller's session. The
+-- tool is registered for the main audience only, so every action is
+-- main-only by construction. Returns (text, is_error).
+function M.handle_action(ctx, input)
+    local aerr = M.action_error(input)
     if aerr then
         return "error: " .. aerr, true
     end
-    local parent_session = session_id_of(ctx)
+    local parent_session = Permissions.session_id_of(ctx)
     local entries = M.match_dispatches(parent_session, input.dispatch)
     if #entries == 0 then
         local which = type(input.dispatch) == "string" and input.dispatch or "from this session"
@@ -1600,9 +1356,9 @@ end
 -- recorded as a failed result (the fan-out must not abort the siblings).
 -- Shared by the background and synchronous dispatch paths so a fix to the
 -- worker's failure handling cannot drift between the two.
-local function fan_out_worker(sem, ctx, invoker, call, disp_id, idx, target, results)
+local function fan_out_worker(sem, ctx, call, disp_id, idx, target, results)
     local permit = sem:acquire()
-    local ok, res = pcall(run_target, ctx, target, invoker, call)
+    local ok, res = pcall(run_target, ctx, target, call)
     permit:release()
     if not ok then
         res = {
@@ -1618,12 +1374,13 @@ local function fan_out_worker(sem, ctx, invoker, call, disp_id, idx, target, res
     results[idx] = res
 end
 
--- `background = true`: validate synchronously (violations come back as
--- immediate tool errors), then move the fan-out plus the aggregation into a
--- single maki.async.spawn and return a receipt. The spawned task delivers
--- the aggregate report via maki.session.notify (wake = true).
-function M.handle_background(ctx, targets, invoker, cwd)
-    local parent_session = session_id_of(ctx)
+-- `background = true`: validate synchronously (all-refused requests come back
+-- as immediate tool errors; partial refusals ride the receipt), then move the
+-- fan-out plus the aggregation into a single maki.async.spawn and return a
+-- receipt. The spawned task delivers the aggregate report via
+-- maki.session.notify (wake = true).
+function M.handle_background(ctx, targets, cwd)
+    local parent_session = Permissions.session_id_of(ctx)
     -- Headless: no session id to wake with the results (e.g. under `maki -p`),
     -- or no task UI at all. Checked here, not just via maki.task.list, so an
     -- empty task list can never route results into a notify that cannot land.
@@ -1634,13 +1391,13 @@ function M.handle_background(ctx, targets, invoker, cwd)
         end)
         headless = not (ok and type(tasks) == "table")
     end
-    local berr = M.background_error(invoker, Config.allow_background, headless)
+    local berr = M.background_error(Config.allow_background, headless)
     if berr then
         return "error: " .. berr, true
     end
 
     -- synchronous validation pass; refusals never reach the spawned run
-    local pending, refused, start = M.background_plan(cwd, targets, invoker)
+    local pending, refused, start = M.background_plan(cwd, targets)
     if #pending == 0 then
         local text = Report.format_aggregate(refused)
         return "error: no dispatchable targets in the background request\n" .. text, true
@@ -1676,18 +1433,15 @@ function M.handle_background(ctx, targets, invoker, cwd)
                 local fns = {}
                 for idx, target in ipairs(pending) do
                     fns[#fns + 1] = function()
-                        fan_out_worker(sem, ctx, invoker, run_call, disp_id, idx, target, results)
+                        fan_out_worker(sem, ctx, run_call, disp_id, idx, target, results)
                     end
                 end
                 maki.async.gather(fns)
 
                 -- Aggregate over the dispatchable targets only; synchronous
-                -- refusals are appended below, they never ran a session.
-                local text = aggregate_text(cwd, pending, results)
-                if #refused > 0 then
-                    local ref = Report.format_aggregate(refused)
-                    text = text .. "\n\nRefused at validation (no session opened):\n" .. ref
-                end
+                -- refusals are appended by aggregate_text, they never ran a
+                -- session.
+                local text = aggregate_text(cwd, pending, results, refused)
 
                 local done = 0
                 for _, r in ipairs(results) do
@@ -1722,7 +1476,7 @@ function M.handle_background(ctx, targets, invoker, cwd)
                                     .. disp_id
                                     .. " completed but its aggregate report could not be delivered ("
                                     .. tostring(nerr2)
-                                    .. "); verdicts are in the review ledger"
+                                    .. ")"
                             )
                         end)
                     end
@@ -1739,26 +1493,14 @@ function M.handle_background(ctx, targets, invoker, cwd)
         return "error: could not start the background dispatch task; dispatch synchronously", true
     end
 
-    return Report.format_receipt(disp_id, targets, refused), false
+    return Report.format_receipt(disp_id, pending, refused), false
 end
 
--- The per-run `call` table for a nested (inherited) dispatch. Pure. Only
--- `bg_session` propagates from the parent call: the nested budget restarts
--- at 0, keeping a nested fan-out's full per-turn budget.
-function M.inherited_call(cwd, inherited_call)
-    return {
-        cwd = cwd,
-        used = 0,
-        bg_session = inherited_call and inherited_call.bg_session or nil,
-    }
-end
-
--- Shared pipeline for the registered tool and nested local tools.
--- Returns (llm_output_string, is_error).
-function M.handle(ctx, input, invoker, inherited_call)
-    invoker = invoker or { name = "main", chain = {} }
+-- Shared pipeline for the registered tool. Returns (llm_output_string,
+-- is_error).
+function M.handle(ctx, input)
     if type(input) == "table" and input.action ~= nil then
-        return M.handle_action(ctx, input, invoker)
+        return M.handle_action(ctx, input)
     end
 
     local targets, err = M.normalize_input(input)
@@ -1783,15 +1525,15 @@ function M.handle(ctx, input, invoker, inherited_call)
     end
 
     if input.background == true then
-        return M.handle_background(ctx, targets, invoker, cwd)
+        return M.handle_background(ctx, targets, cwd)
     end
 
-    local call = M.inherited_call(cwd, inherited_call)
+    local call = { cwd = cwd, used = 0 }
     local results = {}
 
     -- the dispatch is addressable by `action` calls while it runs
     local disp_id = next_dispatch_id(false)
-    M.running_register(disp_id, session_id_of(ctx), false, targets)
+    M.running_register(disp_id, Permissions.session_id_of(ctx), false, targets)
     for i, target in ipairs(targets) do
         target._dispatch = { id = disp_id, idx = i }
     end
@@ -1819,7 +1561,7 @@ function M.handle(ctx, input, invoker, inherited_call)
     local fns = {}
     for i, target in ipairs(targets) do
         fns[#fns + 1] = function()
-            fan_out_worker(sem, ctx, invoker, call, disp_id, i, target, results)
+            fan_out_worker(sem, ctx, call, disp_id, i, target, results)
         end
     end
     local ok_gather, gather_err = pcall(maki.async.gather, fns)
@@ -1831,12 +1573,11 @@ function M.handle(ctx, input, invoker, inherited_call)
         return "error: dispatch fan-out failed: " .. tostring(gather_err), true
     end
 
-    local ok_agg, text_or_err = pcall(aggregate_text, cwd, targets, results)
+    local ok_agg, text = pcall(aggregate_text, cwd, targets, results)
     M.running_pop(disp_id)
     if not ok_agg then
-        return "error: " .. tostring(text_or_err), true
+        return "error: " .. tostring(text), true
     end
-    local text = text_or_err
 
     local any_done = false
     for i in ipairs(targets) do
@@ -1848,137 +1589,10 @@ function M.handle(ctx, input, invoker, inherited_call)
     return text, not any_done and #targets > 0 and true or false
 end
 
--- ---------------------------------------------------------------------------
--- specialist_reviews: read-only coverage query over the ledger
--- ---------------------------------------------------------------------------
-
--- The specialist_reviews tool handler: per-file ledger coverage for the
--- changed/plan/files basis, one row per (path, specialist) newest first,
--- ending with a fresh-coverage count (a verdict counts as fresh only
--- when its recorded context and fingerprint still match). Returns
--- (text, is_error).
-function M.reviews_lookup(ctx, input)
-    local ok_cwd, cwd = pcall(maki.uv.cwd)
-    if not ok_cwd or type(cwd) ~= "string" then
-        return "error: cannot determine the project directory: " .. tostring(cwd), true
-    end
-    local state = ledger_for(cwd)
-    local basis = input.basis or "changed"
-    local rows = {}
-    if basis == "plan" then
-        local snap, perr = plan_snapshot(cwd)
-        if not snap then
-            return "error: " .. tostring(perr), true
-        end
-        for _, f in ipairs(snap.files) do
-            rows[#rows + 1] = f
-        end
-    elseif basis == "files" then
-        local snap, ferr = files_snapshot(cwd, {
-            files = type(input.files) == "table" and input.files or {},
-            basis = "files",
-        })
-        if not snap then
-            return "error: " .. tostring(ferr), true
-        end
-        for _, f in ipairs(snap.files) do
-            rows[#rows + 1] = f
-        end
-    else
-        local snap = Git.changed_snapshot(cwd, nil)
-        local all = {}
-        for _, f in ipairs(snap.files) do
-            all[#all + 1] = f.path
-        end
-        local keep = {}
-        for _, p in ipairs(Git.filter_by_globs(all, type(input.files) == "table" and input.files or nil)) do
-            keep[p] = true
-        end
-        for _, f in ipairs(snap.files) do
-            if keep[f.path] then
-                rows[#rows + 1] = f
-            end
-        end
-    end
-    if #rows == 0 then
-        return "No changed files match. Nothing to report."
-    end
-    -- Freshness is context-relative: a verdict only counts as coverage when its
-    -- recorded context matches the context of the current scope combination
-    -- (same construction as the review pipeline's cache lookup, without the
-    -- LRU bump a Ledger.lookup here would cause).
-    local context = Ledger.context_key(rows)
-    local fp_by_path = {}
-    for _, r in ipairs(rows) do
-        fp_by_path[r.path] = r.fingerprint
-    end
-    local out = { "Review coverage per file (from the persisted ledger):" }
-    local covered = 0
-    for _, row in ipairs(rows) do
-        local path = row.path
-        -- All specialists that covered the path, newest first: one row per
-        -- (path, specialist), so a second specialist's coverage is not shadowed
-        -- by a newer entry from the first. Repeat reviews by the same specialist
-        -- keep only that specialist's newest entry.
-        local newest_per_specialist = {}
-        for _, key in ipairs(state.order) do
-            local e = state.entries[key]
-            if e and e.path == path then
-                local cur = newest_per_specialist[e.specialist]
-                if not cur or (e.ts or 0) > (cur.ts or 0) then
-                    newest_per_specialist[e.specialist] = e
-                end
-            end
-        end
-        local hits = {}
-        local fresh = false
-        for _, e in pairs(newest_per_specialist) do
-            hits[#hits + 1] = e
-            -- an unparsable entry satisfies nothing, coverage included
-            if e.context == context and e.fingerprint == fp_by_path[path] and e.verdict ~= nil then
-                fresh = true
-            end
-        end
-        if #hits > 0 then
-            if fresh then
-                covered = covered + 1
-            end
-            table.sort(hits, function(a, b)
-                return (a.ts or 0) > (b.ts or 0)
-            end)
-            for _, e in ipairs(hits) do
-                -- Entries without ts are legitimate (Ledger.record stores caller
-                -- input verbatim); branch rather than feed a string to %d.
-                local age_str = e.ts and string.format("%ds ago", os.time() - e.ts) or "age unknown"
-                local stale = not (e.context == context and e.fingerprint == fp_by_path[path] and e.verdict ~= nil)
-                out[#out + 1] = string.format(
-                    " %-46s %-24s %-16s (%s%s)",
-                    path,
-                    e.specialist,
-                    e.verdict or "unparsed",
-                    age_str,
-                    stale and "; stale context" or ""
-                )
-            end
-        else
-            out[#out + 1] = string.format(" %-46s %-24s %s", path, "-", "UNREVIEWED")
-        end
-    end
-    out[#out + 1] = string.format(
-        "%d of %d file(s) have fresh ledger coverage (file content and review scope unchanged since the review).",
-        covered,
-        #rows
-    )
-    return table.concat(out, "\n")
-end
-
 M._state = State -- exposed for /specialists and tests
-M._store_finished = store_finished -- exposed for tests (finished-handoff wiring)
-M._resolve_review_files = resolve_review_files -- exposed for tests (cache-miss rule)
-M._record_ledger = record_ledger -- exposed for tests (persist-failure warning)
-M._combined_verdict = combined_verdict -- exposed for tests (full-cache findings replay)
-M._apply_partial_cache = apply_partial_cache -- exposed for tests (partial-hit findings suppression)
+M._files_snapshot = files_snapshot -- exposed for tests (scope resolution cap)
 M._coverage_audit = coverage_audit -- exposed for tests (multi-specialist coverage)
+M._aggregate_text = aggregate_text -- exposed for tests (aggregate, coverage, footer composition)
 M._register_claims = register_claim -- exposed for tests (identity-scoped claims)
 M._drop_claims = drop_claim -- exposed for tests (identity-scoped claims)
 

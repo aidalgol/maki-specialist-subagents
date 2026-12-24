@@ -16,15 +16,19 @@ Run `just format` to ensure all files are formatted, and `just lint` to ensure
 all files are REUSE compliant.
 
 Dispatch the relevant area specialists in one `delegate` `targets` call (your
-judgment; see `specialist_reviews` for prior coverage). Completion requires
-the report's coverage table to show every changed file passing, with no
-`UNCOVERED` entries — previously-reviewed content returns instantly from the
-ledger.
+judgment). Completion requires the report's coverage table to show every
+changed file passing, with no `UNCOVERED` entries, and the verdict to satisfy
+the verdict condition. All three canonical verdicts count as parsed review
+coverage; a missing or unknown verdict counts as nothing. Only `approve` and
+`approve-with-suggestions` satisfy the completion gate (once coverage is
+complete); `request-changes` leaves blocking findings unresolved. Report
+remaining findings to the user instead of fixing them or rerunning the
+review. Every review dispatch runs a fresh specialist session.
 
 - `lua-code-reviewer` — Lua: handler error propagation, permission
   declarations, maki API use, code duplication (`lua/**/*.lua`, `spec/**/*.lua`).
 - `security-engineer` — the plugin's privileged surface: trust boundaries,
-  privilege grants, argv/path/state injection, budgets.
+  permission grants, argv/path/state injection, budgets.
 - `technical-writer` — prose against the red-hat technical writing style
   (`**/*.md`, `**/*.lua`, `**/*.bats`, `**/*.bash`, `justfile`, `**/*.toml`).
 - `test-engineer` — authors the LuaUnit specs in `spec/`; delegate test-writing
@@ -47,8 +51,10 @@ requirements:
 
 ## Conventions
 
-- Follow STYLE.md, the project style guide; `just format` and `just lint`
-  enforce the parts that the toolchain can check.
+- Follow [`STYLE.md`](./STYLE.md) for code and prose conventions and
+  [`SECURITY.md`](./SECURITY.md) for the permission and security model;
+  `just format` and `just lint` enforce the parts that the toolchain can
+  check.
 - Use the `git-commit-messages` and `humanizer` skills when writing commit
   messages.
 - Run `reuse annotate` on every new file to add an SPDX header.

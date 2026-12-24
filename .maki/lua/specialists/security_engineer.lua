@@ -9,10 +9,11 @@ return {
     type = "review",
     description = "Reviews the plugin's privileged surface: trust boundaries, privilege grants, argv/path/state injection, budgets.",
     instructions = "security-engineer.md",
-    model = { spec = "synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1017" },
+    model = { spec = "synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1214" },
     thinking = "xhigh",
     review = {
         files = {
+            "SECURITY.md",
             "lua/**/*.lua",
             "spec/**/*.lua",
             "plugin.toml",

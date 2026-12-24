@@ -2,13 +2,11 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- Second fixture review variant: the review ledger keys entries per
--- specialist, so a second reviewer is needed to assert per-specialist
--- cache keying.
+-- Second fixture review variant, so a fan-out can dispatch two reviewers.
 return {
     name = "alt-reviewer",
     type = "review",
-    description = "Second fixture reviewer; keeps review-cache keying per specialist.",
+    description = "Second fixture reviewer for multi-reviewer fan-outs.",
     instructions = "alt-reviewer.md",
     review = { files = { "src/**" } },
 }

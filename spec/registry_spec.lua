@@ -3,13 +3,13 @@
 -- SPDX-License-Identifier: MIT
 
 -- Registry pure core: discovery. discover() is host-bound at runtime; here
--- it runs against a documented maki stub (in-memory fs, env, uv, log) so its
+-- it runs against a documented Maki stub (in-memory fs, env, uv, log) so its
 -- documented contract is unit-tested: healthy merges and project-wins
 -- duplicates, broken and warn-only definitions, the scan-failure branches
--- (fail closed, missing root, yield limitation), plus Registry.get,
--- read_body and summarize. The yield-failure classifier is covered too. The
--- CONTRIBUTING.md manual checklists cover the yield limitation and the
--- read-denial case; the rest is unit-tested here.
+-- (fail closed, missing root), plus Registry.get, read_body and summarize.
+-- The missing-file classifier is covered too. The discovery read-denial entry
+-- in the TESTING.md manual test list covers the host refusal case; the rest is
+-- unit-tested here.
 
 local lu = require("luaunit")
 
@@ -18,12 +18,10 @@ local Registry = require("specialist_subagents.registry")
 local FakeFs = require("fake_fs")
 local normalize, joinpath = FakeFs.normalize, FakeFs.joinpath
 
--- A fake host layout. The stub provides only documented maki behavior:
--- ordinary fallible calls return (nil, err) pairs ("Fallible operations
--- return (value, err) pairs and never throw"); fs.glob returns absolute
--- paths under opts.path. The yield-limitation case is the documented
--- exception: the host raises mid-call (see the CONTRIBUTING.md root-cause
--- note), so the stub raises for that text only.
+-- A fake host layout. The stub provides only documented Maki behavior:
+-- fallible calls return (nil, err) pairs ("Fallible operations return
+-- (value, err) pairs and never throw"); fs.glob returns absolute paths
+-- under opts.path.
 local HOME = "/home/tester"
 local GLOBAL_CFG = HOME .. "/.config/maki"
 local CWD = "/work/proj"
@@ -35,10 +33,8 @@ local PROJECT_LUA = PROJECT_CFG .. "/lua/specialists"
 local PROJECT_BODIES = PROJECT_CFG .. "/specialists"
 
 -- Build the stub host. `files` maps absolute path -> text; `glob_fail` maps
--- a scan root -> the error text maki.fs.glob reports for that root. The
--- yield-limitation text raises (the documented host behavior); every other
--- failure returns (nil, err). Discovery pcalls each scan, so a raise is how
--- the yield case reaches it.
+-- a scan root -> the error text maki.fs.glob reports for that root, returned
+-- as the documented (nil, err) pair.
 local function make_maki(files, glob_fail)
     glob_fail = glob_fail or {}
     return {
@@ -53,11 +49,7 @@ local function make_maki(files, glob_fail)
             glob = function(_, opts)
                 local root = opts and opts.path
                 if glob_fail[root] then
-                    local err = glob_fail[root]
-                    if err:find("attempt to yield", 1, true) then
-                        error(err, 0)
-                    end
-                    return nil, err
+                    return nil, glob_fail[root]
                 end
                 local out = {}
                 local prefix = root .. "/"
@@ -135,26 +127,26 @@ function TestRegistry:tearDown()
     _G.maki = nil
 end
 
-function TestRegistry:test_is_host_yield_error_accepts_both_boundary_texts()
-    -- mlua/Luau's wording, the one maki's host actually raises.
-    lu.assertTrue(Registry.is_host_yield_error("attempt to yield across metamethod/C-call boundary"))
-    -- Plain Lua 5.2+ spells the same failure without the metamethod.
-    lu.assertTrue(Registry.is_host_yield_error("attempt to yield across a C-call boundary"))
+-- read_error_is_missing classifies a host error text as "plain missing
+-- file" versus a real failure for the scan-failure branch: a plain missing
+-- directory is the quiet empty-root case, while anything else is a real
+-- failure. The host renders ENOENT capitalised ("No such file or
+-- directory"), so the match is case-insensitive.
+function TestRegistry:test_read_error_is_missing_matches_host_enoent_casing()
+    lu.assertIsTrue(Registry.read_error_is_missing("No such file or directory (os error 2)"))
+    lu.assertIsTrue(Registry.read_error_is_missing("no such file or directory"))
+    lu.assertIsTrue(Registry.read_error_is_missing("file not found: /x/specialists"))
+    lu.assertIsTrue(Registry.read_error_is_missing("Not Found"))
 end
 
--- The documented yield failure text is a plain substring match; the
--- classifier lowercases, so a capitalised rendering is accepted too.
-function TestRegistry:test_is_host_yield_error_accepts_capitalised_boundary_text()
-    lu.assertTrue(Registry.is_host_yield_error("Attempt to yield across metamethod/C-call boundary"))
-end
-
--- Negative case: the classifier must not over-match. A nil or a plain
--- denial is a real scan error, and treating it as a host limitation would
--- mask a genuine failure behind "not a broken definition".
-function TestRegistry:test_is_host_yield_error_rejects_nil_empty_and_unrelated_texts()
-    lu.assertFalse(Registry.is_host_yield_error(nil))
-    lu.assertFalse(Registry.is_host_yield_error(""))
-    lu.assertFalse(Registry.is_host_yield_error("permission denied"))
+-- Negative case: a real read failure must not be mistaken for a missing
+-- directory, or the scan-failure branch would hide it behind an empty root.
+function TestRegistry:test_read_error_is_missing_rejects_real_read_failures()
+    lu.assertIsFalse(Registry.read_error_is_missing("Permission denied (os error 13)"))
+    lu.assertIsFalse(Registry.read_error_is_missing("is a directory"))
+    lu.assertIsFalse(Registry.read_error_is_missing("file exceeds the 1048576-byte read limit"))
+    lu.assertIsFalse(Registry.read_error_is_missing(""))
+    lu.assertIsFalse(Registry.read_error_is_missing(nil))
 end
 
 -- Healthy global + project roots are both discovered, and a name defined in
@@ -290,15 +282,16 @@ function TestRegistry:test_discover_missing_global_root_stays_quiet_not_found_va
     end)
 end
 
--- A yield failure is reported through the host-limitation branch, not as a
--- broken definition.
-function TestRegistry:test_discover_yield_error_reports_the_host_limitation_branch()
+-- A scan failure is a plain fail-closed error naming the root, whatever the
+-- host's wording: no scan error is reclassified as a host limitation.
+function TestRegistry:test_discover_scan_failure_is_plain_even_for_a_yield_worded_error()
     local files = { [GLOBAL_LUA .. "/global_only.lua"] = def("global-only", "review", "Global") }
-    with_host(files, { [PROJECT_LUA] = "attempt to yield across metamethod/C-call boundary" }, function()
+    local yield_err = "attempt to yield across metamethod/C-call boundary"
+    with_host(files, { [PROJECT_LUA] = yield_err }, function()
         local _, _, errors = Registry.discover(CWD)
         lu.assertEquals(#errors, 1)
-        lu.assertStrContains(errors[1], "project specialists scan failed: maki host limitation (")
-        lu.assertStrContains(errors[1], "attempt to yield")
+        lu.assertEquals(errors[1], "project specialists scan failed: " .. yield_err)
+        lu.assertNotStrContains(errors[1], "host limitation")
     end)
 end
 
@@ -360,6 +353,30 @@ function TestRegistry:test_read_body_project_wins_then_global_falls_back_then_mi
         lu.assertStrContains(merr, "not found")
         lu.assertStrContains(merr, PROJECT_BODIES)
         lu.assertStrContains(merr, GLOBAL_BODIES)
+    end)
+end
+
+-- A non-missing read failure is reported and does not fall back to the
+-- global root's body.
+function TestRegistry:test_read_body_non_missing_read_failure_does_not_fall_back_to_global()
+    local fname = "shared.md"
+    local project_body = PROJECT_BODIES .. "/" .. fname
+    local global_body = GLOBAL_BODIES .. "/" .. fname
+    local files = { [global_body] = "GLOBAL BODY" }
+    with_host(files, nil, function()
+        local original_read = maki.fs.read
+        maki.fs.read = function(path)
+            if path == project_body then
+                return nil, "Permission denied (os error 13)"
+            end
+            return original_read(path)
+        end
+        local text, err = Registry.read_body(CWD, { name = "shared" })
+        lu.assertNil(text, "no body is returned when the project read fails")
+        lu.assertStrContains(err, "cannot read instruction file")
+        lu.assertStrContains(err, project_body)
+        lu.assertStrContains(err, "Permission denied")
+        lu.assertNotStrContains(err, "not found")
     end)
 end
 

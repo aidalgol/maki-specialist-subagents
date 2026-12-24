@@ -3,35 +3,21 @@
 -- SPDX-License-Identifier: MIT
 
 -- Host-facing UI helpers: the /specialists command's buffer rendering
--- (catalog, live invocations, recent coverage), its floating window
--- options, and the command entry point. Everything but win_opts needs the
--- host (show touches maki.ui / maki.uv; render draws through the host
--- buffer and reads the catalog via the registry), so only win_opts is
--- unit-tested.
+-- (catalog and live invocations), its floating window options, and the
+-- command entry point. Everything but win_opts needs the host (show touches
+-- maki.ui / maki.uv; render draws through the host buffer and reads the
+-- catalog via the registry), so only win_opts is unit-tested.
 
 local M = {}
-
-local function fmt_age(secs)
-    if not secs then
-        return "?"
-    end
-    if secs < 60 then
-        return secs .. "s"
-    elseif secs < 3600 then
-        return string.format("%.0fm", secs / 60)
-    end
-    return string.format("%.1fh", secs / 3600)
-end
-
 -- ---------------------------------------------------------------------------
 -- maki-backed plumbing
 -- ---------------------------------------------------------------------------
 
 -- Draw the /specialists view into `buf`: the discovered catalog (name,
--- type, description, source root, review files, delegation, skills), the
--- live in-flight dispatches, the most recent ledger entries, then any
--- discovery warnings and errors. `dispatch_state` is the dispatch module,
--- read through its `_state` bookkeeping table.
+-- type, description, source root, review files, skills), the
+-- live in-flight dispatches, then any discovery warnings and errors.
+-- `dispatch_state` is the dispatch module, read through its `_state`
+-- bookkeeping table.
 function M.render(buf, cwd, dispatch_state)
     local Registry = require("specialist_subagents.registry")
     local catalog, warnings, errors = Registry.catalog(cwd)
@@ -63,15 +49,6 @@ function M.render(buf, cwd, dispatch_state)
         local extra = {}
         if s.review.files and #s.review.files > 0 then
             extra[#extra + 1] = "files: " .. table.concat(s.review.files, ", ")
-        end
-        if s.delegate then
-            local d = {}
-            if s.delegate.reviews then
-                d[#d + 1] = "reviews"
-            end
-            if #d > 0 then
-                extra[#extra + 1] = "delegates: " .. table.concat(d, " ")
-            end
         end
         if s.skills and #s.skills > 0 then
             extra[#extra + 1] = "skills: " .. table.concat(s.skills, ", ")
@@ -105,31 +82,6 @@ function M.render(buf, cwd, dispatch_state)
             })
         end
         buf:line({ { string.format("  active sessions: %d", st.active or 0), { dim = true } } })
-    end
-
-    -- recent review coverage from the ledger
-    buf:line("")
-    buf:line({ { "Recent review coverage", { bold = true } } })
-    local ledger = st.ledgers and st.ledgers[cwd]
-    if not ledger or #ledger.order == 0 then
-        buf:line({ { "  no reviews recorded yet", { dim = true } } })
-    else
-        local rows = {}
-        for i = #ledger.order, math.max(1, #ledger.order - 11), -1 do
-            local e = ledger.entries[ledger.order[i]]
-            if e then
-                rows[#rows + 1] = string.format(
-                    "  %-44s %-22s %-16s %s ago",
-                    e.path,
-                    e.specialist,
-                    e.verdict or "unparsed",
-                    fmt_age(e.ts and os.time() - e.ts)
-                )
-            end
-        end
-        for _, row in ipairs(rows) do
-            buf:line(row)
-        end
     end
 
     if errors and #errors > 0 then

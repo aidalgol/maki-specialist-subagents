@@ -2,9 +2,9 @@
 --
 -- SPDX-License-Identifier: MIT
 
--- Dispatch pure surface: input normalization, the policy engine (cycle
--- checks, review depth cap, main-only task/consult dispatches), the
--- running-dispatch registry, headless background refusal, and the action
+-- Dispatch pure surface: input normalization, the policy engine (kind/type
+-- consistency), iteration bookkeeping, claim overlap, the snapshot resolver,
+-- the running-dispatch registry, headless background refusal, and the action
 -- handler (status, and the message -> maki.session.notify fallback).
 -- The action tests stub _G.maki; setUp and tearDown clear it so the
 -- hostless-guard test still sees no host.
@@ -12,10 +12,11 @@
 local lu = require("luaunit")
 
 local TestDispatch = {}
+local Config = require("specialist_subagents.config")
 local Dispatch = require("specialist_subagents.dispatch")
 
-local function ok_policy(target, spec, invoker)
-    local kind, err = Dispatch.check_policy(target, spec, invoker)
+local function ok_policy(target, spec)
+    local kind, err = Dispatch.check_policy(target, spec)
     return kind ~= nil, err
 end
 
@@ -23,26 +24,31 @@ local review_spec = { name = "scss-reviewer", type = "review" }
 local impl_spec = { name = "test-engineer", type = "implementation" }
 
 -- Clean plugin-lifetime state before and after every method: the dispatch
--- tables (ledgers, iterations, claims, finished, running) and the
--- Registry's catalog cache. A method that fails mid-assert must not leave
--- residue behind for the methods that follow.
+-- tables (iterations, claims, active, running, seq) and the Registry's
+-- catalog cache. A method that fails mid-assert must not leave residue
+-- behind for the methods that follow.
 local function reset_dispatch_state()
     local Registry = require("specialist_subagents.registry")
-    Dispatch._state.ledgers = {}
     Dispatch._state.iterations = {}
     Dispatch._state.claims = {}
     Dispatch._state.active = 0
-    Dispatch._state.finished = {}
     Dispatch._state.running = {}
+    Dispatch._state.seq = 0
     Registry._cache = nil
 end
+
+-- A test that lowers a budget knob (review_files_cap) restores it here, so a
+-- failing assertion cannot leak the change into the methods that follow.
+local saved_review_files_cap
 
 function TestDispatch:setUp()
     reset_dispatch_state()
     _G.maki = nil
+    saved_review_files_cap = Config.review_files_cap
 end
 
 function TestDispatch:tearDown()
+    Config.review_files_cap = saved_review_files_cap
     reset_dispatch_state()
     _G.maki = nil
 end
@@ -56,7 +62,7 @@ function TestDispatch:test_normalize_input_scalar_form_gets_defaults()
     lu.assertEquals(targets[1].scope.basis, "changed")
     lu.assertEquals(targets[1].scope.files, {})
     lu.assertEquals(targets[1].claims, {})
-    lu.assertEquals(targets[1].force_review, false)
+    lu.assertNil(targets[1].force_review, "force_review is removed from the target shape")
 end
 
 function TestDispatch:test_normalize_input_targets_list_form()
@@ -67,7 +73,6 @@ function TestDispatch:test_normalize_input_targets_list_form()
                 specialist = "b",
                 brief = "y",
                 kind = "review",
-                force_review = true,
                 scope = { files = { "**/*.lua" }, basis = "plan" },
                 claims = { "src/**" },
             },
@@ -87,205 +92,37 @@ function TestDispatch:test_normalize_input_rejects_malformed_input()
     lu.assertEquals(Dispatch.normalize_input({ targets = { { specialist = "a" } } }), nil)
 end
 
-function TestDispatch:test_policy_main_can_dispatch_anything()
-    local main = { name = "main", chain = {} }
-    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec, main))
-    lu.assertTrue(ok_policy({ specialist = "test-engineer", brief = "b" }, impl_spec, main))
-end
-
-function TestDispatch:test_policy_cycle_through_the_chain_is_refused()
-    local invoker = {
-        name = "impl",
-        chain = { { name = "test-engineer", kind = "task" } },
-    }
-    local ok, err = ok_policy({ specialist = "test-engineer", brief = "b" }, impl_spec, invoker)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "cycle")
-end
-
-function TestDispatch:test_policy_self_delegation_is_refused()
-    local ok, err = ok_policy(
-        { specialist = "test-engineer", brief = "b" },
-        impl_spec,
-        { name = "test-engineer", chain = {} }
-    )
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "cycle")
-end
-
-function TestDispatch:test_policy_review_depth_cap()
-    local deep = {
-        name = "reviewer",
-        chain = { { name = "a", kind = "task" }, { name = "b", kind = "review" } },
-    }
-    local ok, err = ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec, deep)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "depth")
-    -- depth 2 (one ancestor hop) is allowed
-    local mid = { name = "impl", chain = { { name = "a", kind = "task" } } }
-    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec, mid))
-end
-
-function TestDispatch:test_policy_nested_task_dispatch_is_refused_main_only()
-    -- Nested (non-main) invokers can no longer task-dispatch, allowlisted or
-    -- not: kind = "task" dispatches are main-only.
-    local invoker = { name = "test-engineer", chain = {} }
-    local target = { specialist = "component-implementer", brief = "b" }
-    local ok, err = ok_policy(target, impl_spec, invoker)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "main-only")
-    lu.assertStrContains(err, "task dispatches are main-only")
-end
-
-function TestDispatch:test_policy_nested_review_dispatch_still_passes_without_a_delegate_field()
-    -- The same invoker shape can still dispatch a review-type specialist;
-    -- the invoker carries no delegate field (nested delegation is review-only).
-    local invoker = { name = "test-engineer", chain = {} }
-    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec, invoker))
-    -- A nested implementer (itself task-delegated) can still request a review
-    local nested = {
-        name = "impl",
-        chain = { { name = "test-engineer", kind = "task" } },
-    }
-    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec, nested))
+function TestDispatch:test_policy_dispatches_both_specialist_types_with_the_type_default_kind()
+    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b" }, review_spec))
+    lu.assertTrue(ok_policy({ specialist = "test-engineer", brief = "b" }, impl_spec))
 end
 
 function TestDispatch:test_policy_kind_defaults_follow_the_specialist_type()
-    local main = { name = "main", chain = {} }
-    local kind = Dispatch.check_policy({ specialist = "x", brief = "b" }, review_spec, main)
+    local kind = Dispatch.check_policy({ specialist = "x", brief = "b" }, review_spec)
     lu.assertEquals(kind, "review")
-    kind = Dispatch.check_policy({ specialist = "x", brief = "b" }, impl_spec, main)
+    kind = Dispatch.check_policy({ specialist = "x", brief = "b" }, impl_spec)
     lu.assertEquals(kind, "task")
-    kind = Dispatch.check_policy({ specialist = "x", brief = "b", kind = "review" }, impl_spec, main)
+    kind = Dispatch.check_policy({ specialist = "x", brief = "b", kind = "review" }, impl_spec)
     lu.assertEquals(kind, "review", "explicit kind overrides the type default")
 end
 
-function TestDispatch:test_policy_nested_kind_review_relabel_of_implementation_specialist_is_refused()
-    -- A nested invoker cannot re-open nested task dispatch by dressing an
-    -- implementation specialist up as kind = "review".
-    local invoker = { name = "test-engineer", chain = {} }
-    local ok, err =
-        ok_policy({ specialist = "component-implementer", brief = "b", kind = "review" }, impl_spec, invoker)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "review-type specialists")
+function TestDispatch:test_policy_review_type_specialist_refuses_task_kind()
+    -- Review-type specialists are leaves: a task dispatch is refused for them
+    -- whatever the caller. kind = "consult" is exempt (see the consult test).
+    local ok, err = ok_policy({ specialist = "scss-reviewer", brief = "b", kind = "task" }, review_spec)
+    lu.assertEquals(ok, false, "kind = task is refused for a review-type specialist")
+    lu.assertStrContains(err, 'is a review-type specialist; only kind = "review" or a consult dispatch is valid')
 end
 
-function TestDispatch:test_policy_review_type_specialist_refuses_non_review_kind()
-    -- Review-type specialists are leaves: only kind = "review" dispatches are
-    -- valid for them, even from main.
-    local main = { name = "main", chain = {} }
-    local ok, err = ok_policy({ specialist = "scss-reviewer", brief = "b", kind = "task" }, review_spec, main)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, 'only kind = "review"')
+-- The kind/type rule runs one way: a review-kind dispatch of an implementation
+-- specialist is legitimate, and a review-type specialist names its allowed
+-- kind explicitly.
+function TestDispatch:test_policy_review_kind_on_an_implementation_specialist_is_allowed()
+    lu.assertTrue(ok_policy({ specialist = "component-implementer", brief = "b", kind = "review" }, impl_spec))
 end
 
-function TestDispatch:test_policy_main_explicit_review_kind_on_implementation_specialist_still_passes()
-    -- Main invoking an implementation specialist in review mode is legitimate
-    -- (the kind default test pins the returned kind; this pins acceptance).
-    local main = { name = "main", chain = {} }
-    lu.assertTrue(ok_policy({ specialist = "component-implementer", brief = "b", kind = "review" }, impl_spec, main))
-end
-
-function TestDispatch:test_policy_nested_review_kind_on_review_type_specialist_still_passes()
-    -- The nested review-only rule must not swallow legitimate nested reviews
-    -- that name their kind explicitly.
-    local invoker = {
-        name = "impl",
-        chain = { { name = "test-engineer", kind = "task" } },
-    }
-    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b", kind = "review" }, review_spec, invoker))
-end
-
--- Regression: the recent-finished handoff lives on the plugin-lifetime
--- State, not on the per-project ledger state (which has no finished table).
--- The wrong-table version crashed every completing review with
--- "attempt to index nil with string" at store_finished.
-function TestDispatch:test_finished_handoff_stored_on_state_bounded_at_max_finished()
-    Dispatch._store_finished("handoff-regression", { status = "done", verdict = "approve" })
-    local fin = Dispatch._state.finished["handoff-regression"]
-    lu.assertTrue(fin ~= nil, "handoff stored on State.finished")
-    lu.assertEquals(fin.result.verdict, "approve")
-    lu.assertEquals(type(fin.at), "number")
-    for i = 1, 60 do
-        Dispatch._store_finished("bound-" .. i, { status = "done" })
-    end
-    local n = 0
-    for _ in pairs(Dispatch._state.finished) do
-        n = n + 1
-    end
-    lu.assertTrue(n <= 50, "handoff bounded (got " .. n .. ")")
-    -- cleanup: leave no bound-* entries for later cases
-    for k in pairs(Dispatch._state.finished) do
-        Dispatch._state.finished[k] = nil
-    end
-end
-
--- Regression: an unparsable review satisfies nothing, the review cache
--- included. combined_verdict defaults to "approve", so a verdict-less
--- cached entry would approve unchanged files without any review running.
-function TestDispatch:test_review_cache_verdict_less_ledger_entries_are_cache_misses()
-    local Ledger = require("specialist_subagents.ledger")
-    local state = Ledger.new_state()
-    -- the review context the pipeline looks entries up under
-    local snap = {
-        files = {
-            { path = "a.lua", fingerprint = "fp1" },
-            { path = "b.lua", fingerprint = "fp2" },
-        },
-    }
-    local ctx = Ledger.context_key(snap.files)
-    Ledger.record(state, {
-        specialist = "r",
-        path = "a.lua",
-        fingerprint = "fp1",
-        context = ctx,
-        verdict = nil,
-        raw = "garbage without a verdict line",
-    })
-    Ledger.record(state, {
-        specialist = "r",
-        path = "b.lua",
-        fingerprint = "fp2",
-        context = ctx,
-        verdict = "approve",
-        raw = "SUMMARY: ok\nVERDICT: approve",
-    })
-    local target = { specialist = "r", kind = "review", scope = { files = {} } }
-    local spec = { name = "r" }
-
-    local files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#files, 2, "both scoped files resolved")
-    lu.assertEquals(#cached, 1, "only the verdict-bearing entry is cached")
-    for _, f in ipairs(files) do
-        if f.path == "a.lua" then
-            lu.assertEquals(f.cached, nil, "verdict-less entry is a cache miss")
-        else
-            lu.assertTrue(f.cached ~= nil, "b.lua carries its cached entry")
-            lu.assertEquals(f.cached.verdict, "approve")
-        end
-    end
-
-    -- positive case: a verdict-bearing entry is served from cache
-    Ledger.record(state, {
-        specialist = "r",
-        path = "a.lua",
-        fingerprint = "fp1",
-        context = ctx,
-        verdict = "request-changes",
-        raw = "SUMMARY: needs work\nVERDICT: request-changes",
-    })
-    files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#cached, 2, "both verdict-bearing entries cached")
-    for _, f in ipairs(files) do
-        lu.assertTrue(f.cached ~= nil)
-    end
-
-    -- force_review bypasses even a good cache entry
-    files, cached = Dispatch._resolve_review_files(state, target, spec, snap, true)
-    lu.assertEquals(#cached, 0, "force_review re-reviews everything")
-    for _, f in ipairs(files) do
-        lu.assertEquals(f.cached, nil)
-    end
+function TestDispatch:test_policy_explicit_review_kind_on_a_review_type_specialist_passes()
+    lu.assertTrue(ok_policy({ specialist = "scss-reviewer", brief = "b", kind = "review" }, review_spec))
 end
 
 function TestDispatch:test_normalize_input_files_basis_round_trips_with_files_intact()
@@ -305,6 +142,119 @@ function TestDispatch:test_normalize_input_files_basis_round_trips_with_files_in
         scope = { basis = "bogus" },
     })
     lu.assertEquals(targets[1].scope.basis, "changed")
+end
+
+-- A files-basis scope resolves its glob union through maki.fs.glob and caps it
+-- at Config.review_files_cap after resolution, before the content reads: the
+-- surplus is dropped with a warning, never silently.
+function TestDispatch:test_files_basis_scope_truncates_at_review_files_cap_and_warns()
+    Config.review_files_cap = 5
+    local matched = {}
+    for i = 1, 8 do
+        matched[i] = string.format("/tmp/proj/f%02d.lua", i)
+    end
+    local warnings = {}
+    local content_reads = 0
+    _G.maki = {
+        log = {
+            warn = function(msg)
+                warnings[#warnings + 1] = msg
+            end,
+        },
+        fs = {
+            glob = function()
+                return matched
+            end,
+            read = function(path)
+                content_reads = content_reads + 1
+                return "content of " .. path
+            end,
+        },
+    }
+
+    local snap, err = Dispatch._files_snapshot("/tmp/proj", { basis = "files", files = { "*.lua" } })
+
+    lu.assertNil(err)
+    lu.assertEquals(#snap.files, 5, "the resolved set stops at the cap")
+    lu.assertEquals(snap.files[1].path, "f01.lua")
+    lu.assertEquals(snap.files[5].path, "f05.lua")
+    lu.assertEquals(content_reads, 5, "only the kept files are read")
+    lu.assertEquals(#snap.warnings, 1, "the cap is announced, not silent")
+    lu.assertStrContains(snap.warnings[1], "file cap (5) reached; 3 file(s) not included")
+    lu.assertEquals(#warnings, 1, "the cap is also logged")
+    lu.assertStrContains(warnings[1], "file cap (5) reached; 3 file(s) not included")
+
+    -- negative case: a set exactly at the cap is not truncated and warns nothing
+    Config.review_files_cap = 8
+    warnings = {}
+    content_reads = 0
+    snap, err = Dispatch._files_snapshot("/tmp/proj", { basis = "files", files = { "*.lua" } })
+    lu.assertNil(err)
+    lu.assertEquals(#snap.files, 8, "every file under the cap is kept")
+    lu.assertEquals(content_reads, 8, "every file under the cap is read")
+    lu.assertEquals(#snap.warnings, 0, "no cap warning at the bound")
+    lu.assertEquals(#warnings, 0, "nothing is logged at the bound")
+end
+
+-- Negative case: maki.fs.glob is documented to return absolute paths, and
+-- one that does not resolve inside the project root is refused and never
+-- read. An out-of-root absolute path is refused by the containment check; a
+-- traversal segment is refused by Git.validate_relpath even when its
+-- normalized form would land inside the root, so only that check can catch
+-- it. A leading-dash path cannot reach this guard: maki.fs.glob returns
+-- absolute paths, which never start with a dash. spec/git_spec.lua pins the
+-- leading-dash refusal.
+function TestDispatch:test_files_basis_scope_refuses_out_of_root_paths()
+    local reads = {}
+    _G.maki = {
+        log = {
+            warn = function() end,
+        },
+        fs = {
+            glob = function()
+                return { "/tmp/escape.lua", "/tmp/proj/sub/../escape.lua", "/tmp/proj/a.lua" }
+            end,
+            read = function(path)
+                reads[#reads + 1] = path
+                return "content"
+            end,
+        },
+    }
+
+    local snap, err = Dispatch._files_snapshot("/tmp/proj", { basis = "files", files = { "*.lua" } })
+
+    lu.assertNil(err)
+    lu.assertEquals(#snap.files, 1, "only the safe path is kept")
+    lu.assertEquals(snap.files[1].path, "a.lua")
+    lu.assertEquals(#reads, 1, "refused paths are never read")
+    lu.assertEquals(#snap.warnings, 2, "each refused path is announced")
+    lu.assertStrContains(snap.warnings[1], "refused out-of-root path: /tmp/escape.lua")
+    lu.assertStrContains(snap.warnings[2], "refused out-of-root path: /tmp/proj/sub/../escape.lua")
+end
+
+-- Negative case: an empty files list and a glob that matches nothing refuse
+-- the snapshot with the documented error instead of an empty scope.
+function TestDispatch:test_files_basis_scope_refuses_empty_and_unmatched_scopes()
+    local snap, err = Dispatch._files_snapshot("/tmp/proj", { basis = "files", files = {} })
+    lu.assertNil(snap)
+    lu.assertEquals(err, 'basis = "files" needs scope.files')
+
+    _G.maki = {
+        log = {
+            warn = function() end,
+        },
+        fs = {
+            glob = function()
+                return {}
+            end,
+            read = function()
+                error("an unmatched scope must not read files")
+            end,
+        },
+    }
+    snap, err = Dispatch._files_snapshot("/tmp/proj", { basis = "files", files = { "*.lua" } })
+    lu.assertNil(snap)
+    lu.assertEquals(err, "no files matched scope.files")
 end
 
 function TestDispatch:test_normalize_input_kind_consult_is_accepted()
@@ -341,171 +291,134 @@ function TestDispatch:test_review_path_in_root_containment_guard_on_normalized_a
     lu.assertEquals(Dispatch._review_path_in_root(root, nil), nil)
 end
 
-function TestDispatch:test_policy_consults_are_main_only_but_run_on_both_specialist_types()
-    local main = { name = "main", chain = {} }
+function TestDispatch:test_policy_consults_are_accepted_on_both_specialist_types()
+    -- A consult runs on either type: the kind selects the advisory read-only
+    -- envelope, so it is exempt from the review-type rule.
     lu.assertEquals(
-        Dispatch.check_policy({ specialist = "x", brief = "b", kind = "consult" }, review_spec, main),
-        "consult",
-        "consult a review-type specialist"
-    )
-    lu.assertEquals(
-        Dispatch.check_policy({ specialist = "x", brief = "b", kind = "consult" }, impl_spec, main),
+        Dispatch.check_policy({ specialist = "x", brief = "b", kind = "consult" }, impl_spec),
         "consult",
         "consult an implementation-type specialist"
     )
-    local nested = { name = "impl", chain = { { name = "a", kind = "task" } } }
-    local ok, err = ok_policy({ specialist = "x", brief = "b", kind = "consult" }, impl_spec, nested)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "main-only")
-    -- even a main-chain implementer cannot consult
-    local child = {
-        name = "test-engineer",
-        chain = { { name = "test-engineer", kind = "task" } },
-    }
-    ok, err = ok_policy({ specialist = "x", brief = "b", kind = "consult" }, impl_spec, child)
-    lu.assertEquals(ok, false)
-    lu.assertStrContains(err, "main-only")
+    local kind, err = Dispatch.check_policy({ specialist = "x", brief = "b", kind = "consult" }, review_spec)
+    lu.assertEquals(kind, "consult", "consult a review-type specialist")
+    lu.assertNil(err, "a consult of a review-type specialist is valid")
 end
 
 -- ---------------------------------------------------------------------------
--- Cached-findings and coverage regressions (plan: comic-positive-buck)
+-- Iteration bookkeeping and claim overlap (pure helpers)
 -- ---------------------------------------------------------------------------
 
--- A partial cache hit must not replay cached findings: findings are
--- changeset-level free text stored on every per-file ledger entry, so a
--- cached finding's subject may be the one file that changed. The warning
--- must survive.
-function TestDispatch:test_partial_cache_hit_suppresses_cached_findings_but_keeps_warning()
-    local Ledger = require("specialist_subagents.ledger")
-    local state = Ledger.new_state()
-    local snap = {
-        files = {
-            { path = "a.lua", fingerprint = "fp-new" }, -- changed since the review
-            { path = "b.lua", fingerprint = "fp-b" },
-        },
-    }
-    -- the a.lua entry was reviewed under the OLD scope context (before a.lua
-    -- changed); the b.lua entry under the current one
-    local old_ctx = Ledger.context_key({
-        { path = "a.lua", fingerprint = "fp-old" },
-        { path = "b.lua", fingerprint = "fp-b" },
-    })
-    local ctx = Ledger.context_key(snap.files)
-    Ledger.record(state, {
-        specialist = "r",
-        path = "a.lua",
-        fingerprint = "fp-old",
-        context = old_ctx,
-        verdict = "request-changes",
-        findings = { { text = "stale finding on a.lua" } },
-        ts = 100,
-    })
-    Ledger.record(state, {
-        specialist = "r",
-        path = "b.lua",
-        fingerprint = "fp-b",
-        context = ctx,
-        verdict = "approve",
-        findings = {},
-        ts = 100,
-    })
-    local target = { specialist = "r", kind = "review", scope = { files = {} } }
-    local spec = { name = "r" }
-
-    local files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#cached, 1, "the changed file cache-misses")
-    lu.assertEquals(files[1].cached, nil)
-    lu.assertEquals(files[1].path, "a.lua")
-
-    local result = { warnings = {} }
-    Dispatch._apply_partial_cache(result, files, cached)
-    lu.assertEquals(result.findings, nil, "cached findings are not replayed on a partial hit")
-    lu.assertEquals(#result.warnings, 1)
-    lu.assertStrContains(result.warnings[1], "1 of 2 file(s) returned cached verdicts")
-    lu.assertStrContains(result.warnings[1], "approve")
-end
-
--- Full cache hit: every file is provably unchanged, so cached findings ARE
--- replayed (combined_verdict prefixes each finding with its entry's path).
-function TestDispatch:test_full_cache_hit_replays_cached_findings()
-    local verdict, findings = Dispatch._combined_verdict({
-        { path = "a.lua", verdict = "request-changes", findings = { { text = "fix x" } } },
-        { path = "b.lua", verdict = "approve", findings = {} },
-    })
-    lu.assertEquals(verdict, "request-changes")
-    lu.assertEquals(#findings, 1)
-    lu.assertStrContains(findings[1].text, "[a.lua] fix x")
-end
-
--- _resolve_review_files returns the review context as a third value: the
--- Ledger.context_key over the full scoped row set (fresh and cached files
--- alike). A full-scope cache hit requires every recorded entry to carry
--- exactly that context -- a mix of contexts never combines into a hit, and
--- any scoped change moves the context and empties the cache.
-function TestDispatch:test_resolve_review_files_context_drives_full_cache_hit()
-    local Ledger = require("specialist_subagents.ledger")
-    local state = Ledger.new_state()
-    local snap = {
-        files = {
-            { path = "a.lua", fingerprint = "fa" },
-            { path = "b.lua", fingerprint = "fb" },
-        },
-    }
-    local target = { specialist = "r", kind = "review", scope = { files = {} } }
-    local spec = { name = "r" }
-
-    local files, cached, context = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#files, 2)
+-- Per-(reviewer, scope) iteration counters shared across turns with TTL
+-- expiry: this bounds re-review thrash on a scope, blocking an infinite
+-- fix-and-re-review loop.
+function TestDispatch:test_iteration_counting_with_ttl()
+    local it = {}
+    local key = Dispatch.iteration_key("reviewer", { "a.lua" })
+    lu.assertEquals(Dispatch.count_iterations(it, key, 100, 3600), 0)
+    lu.assertEquals(Dispatch.bump_iterations(it, key, 100), 1, "bump creates and counts the first round")
+    lu.assertEquals(Dispatch.bump_iterations(it, key, 101), 2, "bump returns the new count")
+    lu.assertEquals(Dispatch.count_iterations(it, key, 101, 3600), 2)
     lu.assertEquals(
-        context,
-        Ledger.context_key(snap.files),
-        "the third return value is context_key over the full scoped row set"
+        Dispatch.count_iterations(it, Dispatch.iteration_key("other-reviewer", { "a.lua" }), 101, 3600),
+        0,
+        "a different reviewer counts separately"
     )
-
-    -- entries recorded under two different contexts (each fingerprint
-    -- matching its file) never combine into a hit for this scope's context
-    Ledger.record(state, {
-        specialist = "r",
-        path = "a.lua",
-        fingerprint = "fa",
-        context = "review-context-a",
-        verdict = "approve",
-        ts = 1,
-    })
-    Ledger.record(state, {
-        specialist = "r",
-        path = "b.lua",
-        fingerprint = "fb",
-        context = "review-context-b",
-        verdict = "approve",
-        ts = 1,
-    })
-    files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#cached, 0, "no single review saw this scope's context: nothing hits")
-
-    -- recording under exactly the scope's context yields the full cache hit
-    for _, row in ipairs(snap.files) do
-        Ledger.record(state, {
-            specialist = "r",
-            path = row.path,
-            fingerprint = row.fingerprint,
-            context = context,
-            verdict = "approve",
-            ts = 2,
-        })
-    end
-    files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#cached, 2, "entries carrying exactly the scope context all hit")
-    for _, f in ipairs(files) do
-        lu.assertTrue(f.cached ~= nil)
-    end
-
-    -- a sibling fingerprint change moves the context: the hit is gone
-    snap.files[2].fingerprint = "fb-changed"
-    files, cached = Dispatch._resolve_review_files(state, target, spec, snap, false)
-    lu.assertEquals(#cached, 0, "a scoped change moves the context and empties the cache")
+    lu.assertEquals(
+        Dispatch.count_iterations(it, Dispatch.iteration_key("reviewer", { "b.lua" }), 101, 3600),
+        0,
+        "a different scope counts separately"
+    )
+    lu.assertEquals(Dispatch.count_iterations(it, key, 101 + 3601, 3600), 0, "expired entries reset")
 end
 
+function TestDispatch:test_iteration_key_is_scope_order_independent_and_sensitive()
+    lu.assertEquals(
+        Dispatch.iteration_key("r", { "b.lua", "a.lua" }),
+        Dispatch.iteration_key("r", { "a.lua", "b.lua" }),
+        "scope order does not matter"
+    )
+    lu.assertEquals(
+        Dispatch.iteration_key("r", {}),
+        Dispatch.iteration_key("r", nil),
+        "a nil scope is the same as an empty scope"
+    )
+    lu.assertTrue(
+        Dispatch.iteration_key("r", { "a.lua" }) ~= Dispatch.iteration_key("r", { "b.lua" }),
+        "a scope change keys separately"
+    )
+    lu.assertTrue(
+        Dispatch.iteration_key("other", { "a.lua" }) ~= Dispatch.iteration_key("r", { "a.lua" }),
+        "a different reviewer keys separately"
+    )
+end
+
+-- Claims: glob overlap detection for path claims. It over-approximates on
+-- purpose but compares literal prefix and suffix around wildcards so
+-- `src/*.lua` and `src/*.rs` do not collide.
+function TestDispatch:test_claims_overlap_prefixes_and_suffixes()
+    lu.assertTrue(Dispatch.claims_overlap("src/*.lua", "src/**"), "prefix subset overlaps")
+    lu.assertTrue(Dispatch.claims_overlap("docs/**", "docs/guide.md"), "glob overlaps literal inside it")
+    lu.assertTrue(Dispatch.claims_overlap("a.md", "a.md"), "identical literals overlap")
+    lu.assertTrue(Dispatch.claims_overlap("**/*.scss", "styles/x.scss"))
+    lu.assertEquals(Dispatch.claims_overlap("src/*.lua", "src/*.rs"), false, "differing suffixes do not overlap")
+    lu.assertEquals(Dispatch.claims_overlap("src/*.lua", "lib/*.lua"), false, "differing prefixes do not overlap")
+end
+
+function TestDispatch:test_find_claim_conflicts_names_the_owner()
+    local active = {
+        { owner = "test-engineer", claims = { "spec/**" } },
+        { owner = "other", claims = { "README.md" } },
+    }
+    local conflicts = Dispatch.find_claim_conflicts(active, { "spec/new_test.lua", "lua/x.lua" })
+    lu.assertEquals(#conflicts, 1)
+    lu.assertStrContains(conflicts[1], "spec/**")
+    lu.assertStrContains(conflicts[1], "test-engineer")
+    lu.assertEquals(#Dispatch.find_claim_conflicts(active, { "lua/x.lua" }), 0)
+end
+
+-- Regression: the same-dispatch self-overlap exemption. The optional third
+-- parameter, a skip predicate, must drop exactly the rows it accepts -- here
+-- the same-dispatch impl row -- while rows of other owners and other
+-- dispatch ids still conflict. The untagged legacy row runs against the
+-- predicate too (nil dispatch_id) without raising; its claims do not
+-- overlap, so it yields no conflict either way.
+function TestDispatch:test_find_claim_conflicts_skip_predicate_honors_row()
+    local active = {
+        { owner = "impl", dispatch_id = 7, claims = { "src/**" } },
+        { owner = "other", dispatch_id = 7, claims = { "src/**" } },
+        { owner = "impl", dispatch_id = 9, claims = { "src/**" } },
+        { owner = "impl", claims = { "docs/**" } }, -- untagged legacy row
+    }
+    local skip = function(row)
+        return row.owner == "impl" and row.dispatch_id == 7
+    end
+    local conflicts = Dispatch.find_claim_conflicts(active, { "src/x.lua" }, skip)
+    lu.assertEquals(#conflicts, 2, "the skipped impl/7 row dropped, the rest survive")
+    local impl_named = 0
+    for _, c in ipairs(conflicts) do
+        if string.find(c, "already claimed by impl", 1, true) then
+            impl_named = impl_named + 1
+        end
+    end
+    lu.assertEquals(impl_named, 1, "the same-owner rows were dropped by the predicate, not by dedup")
+end
+
+-- The skip parameter is optional: a nil skip must behave exactly like the
+-- two-argument call.
+function TestDispatch:test_find_claim_conflicts_nil_skip_is_backward_compatible()
+    local active = {
+        { owner = "test-engineer", claims = { "spec/**" } },
+        { owner = "other", claims = { "README.md" } },
+    }
+    local claims = { "spec/new_test.lua", "lua/x.lua" }
+    local two_arg = Dispatch.find_claim_conflicts(active, claims)
+    local nil_skip = Dispatch.find_claim_conflicts(active, claims, nil)
+
+    lu.assertEquals(#nil_skip, #two_arg, "same length as the two-argument call")
+    for i, c in ipairs(two_arg) do
+        lu.assertEquals(nil_skip[i], c, "element " .. i .. " matches")
+    end
+end
 -- Regression: the active-claims registry drops rows by identity, not by
 -- owner name. Two fan-out targets sharing one specialist name used to be
 -- able to drop each other's still-active claims when one of them hit an
@@ -585,43 +498,38 @@ end
 -- ---------------------------------------------------------------------------
 
 function TestDispatch:test_background_error_rules()
-    local main = { name = "main", chain = {} }
-    local nested = { name = "impl", chain = { { name = "a", kind = "task" } } }
     -- allowed shape
-    lu.assertEquals(Dispatch.background_error(main, true, false), nil)
+    lu.assertEquals(Dispatch.background_error(true, false), nil)
     -- kill switch
-    lu.assertStrContains(Dispatch.background_error(main, false, false), "allow_background = false")
-    -- nested delegates stay synchronous (user decision, delegated-reach pricing)
-    lu.assertStrContains(Dispatch.background_error(nested, true, false), "main-only")
+    lu.assertStrContains(Dispatch.background_error(false, false), "allow_background = false")
     -- headless: no task UI to wake/notify
-    lu.assertStrContains(Dispatch.background_error(main, true, true), "task UI")
-    lu.assertStrContains(Dispatch.background_error(main, true, true), "synchronously")
+    lu.assertStrContains(Dispatch.background_error(true, true), "task UI")
+    lu.assertStrContains(Dispatch.background_error(true, true), "synchronously")
+    -- only an explicit false disables background
+    lu.assertEquals(Dispatch.background_error(nil, false), nil)
 end
 
 function TestDispatch:test_action_error_rules()
-    local main = { name = "main", chain = {} }
-    local nested = { name = "impl", chain = { { name = "a", kind = "task" } } }
-    lu.assertEquals(Dispatch.action_error({ action = "status" }, main), nil)
+    lu.assertEquals(Dispatch.action_error({ action = "status" }), nil)
+    lu.assertEquals(Dispatch.action_error({ action = "message", text = "hi" }), nil)
+    lu.assertEquals(Dispatch.action_error({ action = "stop" }), nil)
     lu.assertEquals(
-        Dispatch.action_error({ action = "status" }, nested),
+        Dispatch.action_error({ action = "stop", dispatch = "d-7" }),
         nil,
-        "status is a read-only query, allowed from any invoker"
+        "a dispatch id string is accepted"
     )
-    lu.assertEquals(Dispatch.action_error({ action = "message", text = "hi" }, main), nil)
-    lu.assertEquals(Dispatch.action_error({ action = "stop" }, main), nil)
-    lu.assertStrContains(Dispatch.action_error({ action = "message", text = "hi" }, nested), "main-only")
-    lu.assertStrContains(Dispatch.action_error({ action = "stop" }, nested), "main-only")
-    lu.assertStrContains(Dispatch.action_error({ action = "message" }, main), "needs text")
-    lu.assertStrContains(Dispatch.action_error({ action = "message", text = "" }, main), "needs text")
-    lu.assertStrContains(Dispatch.action_error({ action = "pause" }, main), "status")
-    lu.assertStrContains(Dispatch.action_error({ action = "stop", dispatch = 7 }, main), "dispatch id")
+    lu.assertStrContains(Dispatch.action_error({ action = "message" }), "needs text")
+    lu.assertStrContains(Dispatch.action_error({ action = "message", text = "" }), "needs text")
+    lu.assertStrContains(Dispatch.action_error({ action = "pause" }), "status")
+    lu.assertStrContains(Dispatch.action_error(nil), "status")
+    lu.assertStrContains(Dispatch.action_error({ action = "stop", dispatch = 7 }), "dispatch id")
     -- action must not be combined with dispatching fields
     lu.assertStrContains(
-        Dispatch.action_error({ action = "status", specialist = "r", brief = "b" }, main),
+        Dispatch.action_error({ action = "status", specialist = "r", brief = "b" }),
         "remove specialist"
     )
-    lu.assertStrContains(Dispatch.action_error({ action = "status", background = true }, main), "remove background")
-    lu.assertStrContains(Dispatch.action_error({ action = "status", targets = {} }, main), "remove targets")
+    lu.assertStrContains(Dispatch.action_error({ action = "status", background = true }), "remove background")
+    lu.assertStrContains(Dispatch.action_error({ action = "status", targets = {} }), "remove targets")
 end
 
 function TestDispatch:test_running_registry_lifecycle()
@@ -688,23 +596,20 @@ function TestDispatch:test_validate_background_target_refusals()
         return specs[name]
     end
     local ok1, err = pcall(function()
-        local main = { name = "main", chain = {} }
         -- unknown specialist
         local e = Dispatch.validate_background_target(
             "/tmp/x",
             { specialist = "nobody", brief = "b", claims = {}, scope = { files = {} } },
-            main,
             { used = 0 }
         )
         lu.assertStrContains(e, "unknown specialist")
-        -- cycle refusal surfaces synchronously
+        -- review-type specialist with a non-review kind surfaces synchronously
         e = Dispatch.validate_background_target(
             "/tmp/x",
-            { specialist = "r", brief = "b", claims = {}, scope = { files = {} } },
-            { name = "r", chain = {} },
+            { specialist = "r", brief = "b", kind = "task", claims = {}, scope = { files = {} } },
             { used = 0 }
         )
-        lu.assertStrContains(e, "cycle")
+        lu.assertStrContains(e, 'is a review-type specialist; only kind = "review" or a consult dispatch is valid')
         -- budget exhaustion via the throwaway counter
         local Config = require("specialist_subagents.config")
         local saved_budget = Config.per_turn_budget
@@ -712,7 +617,6 @@ function TestDispatch:test_validate_background_target_refusals()
         e = Dispatch.validate_background_target(
             "/tmp/x",
             { specialist = "r", brief = "b", claims = {}, scope = { files = {} } },
-            main,
             { used = 1 }
         )
         Config.per_turn_budget = saved_budget
@@ -721,7 +625,6 @@ function TestDispatch:test_validate_background_target_refusals()
         e = Dispatch.validate_background_target(
             "/tmp/x",
             { specialist = "r", brief = "b", kind = "review", claims = {}, scope = { files = {} } },
-            main,
             { used = 0 }
         )
         lu.assertEquals(e, nil)
@@ -732,7 +635,6 @@ function TestDispatch:test_validate_background_target_refusals()
         e = Dispatch.validate_background_target(
             "/tmp/x",
             { specialist = "impl", brief = "b", kind = "task", claims = { "src/**" }, scope = { files = {} } },
-            main,
             { used = 0 }
         )
         Config.strict_claims = saved_strict
@@ -847,8 +749,9 @@ function TestDispatch:test_running_for_session_counts_running_targets_and_collec
 end
 
 -- The host-bound helpers (owned_task, message_task, request_compact) must
--- degrade to "delivered nothing", never raise, on a hostless (spec)
--- environment or a pre-0.7.3 host lacking the APIs.
+-- degrade to "delivered nothing", never raise, when no host global is set.
+-- TestDispatch:test_host_helper_guards_degrade_on_a_partial_host covers a
+-- partial host.
 function TestDispatch:test_host_helper_guards_are_all_false_without_a_host()
     lu.assertEquals(_G.maki, nil, "precondition: no host global is set")
     local ok, err = pcall(function()
@@ -866,6 +769,118 @@ function TestDispatch:test_host_helper_guards_are_all_false_without_a_host()
         lu.assertEquals(Dispatch.request_compact("sess", nil), false)
     end)
     lu.assertTrue(ok, "guards never raise: " .. tostring(err))
+end
+
+-- The same helpers run against a partial host: some APIs are present but
+-- broken or missing. Each guard must fail closed (return false), never
+-- raise. The pcall catches anything the helpers raise; a guard that passes
+-- on the partial host must still return false.
+function TestDispatch:test_host_helper_guards_degrade_on_a_partial_host()
+    lu.assertEquals(Config.compact_specialists, true, "precondition: compact_specialists is on")
+    local ok, err = pcall(function()
+        -- guard rejects: no session table at all
+        _G.maki = { task = {
+            list = function()
+                return {}
+            end,
+        } }
+        lu.assertEquals(Dispatch.message_task("sess", "t-1", "hi"), false, "no session table")
+        lu.assertEquals(Dispatch.request_compact("sess", "t-1"), false, "no session table")
+
+        -- owned_task with a healthy empty list: a false result, no crash
+        lu.assertEquals(Dispatch.owned_task("t-1", "r", "review"), false, "empty task list")
+        -- a non-table list fails the type check; a raising list is contained
+        -- by the pcall
+        _G.maki = { task = {
+            list = function()
+                return 42
+            end,
+        } }
+        lu.assertEquals(Dispatch.owned_task("t-1", "r", "review"), false, "task list is not a table")
+        _G.maki = { task = {
+            list = function()
+                error("boom")
+            end,
+        } }
+        lu.assertEquals(Dispatch.owned_task("t-1", "r", "review"), false, "task list raises")
+        _G.maki = {
+            task = {
+                list = function()
+                    return { { id = "t-1" } }
+                end,
+            },
+        }
+        lu.assertEquals(Dispatch.owned_task("t-1", "r", "review"), false, "the listed task is not ours")
+
+        -- guard passes: a present session whose helpers answer false must
+        -- not crash
+        _G.maki = {
+            task = {
+                list = function()
+                    return {}
+                end,
+            },
+            session = {
+                notify = function()
+                    return false
+                end,
+                request_compact = function()
+                    return false
+                end,
+            },
+        }
+        lu.assertEquals(Dispatch.message_task("sess", "t-1", "hi"), false, "notify answers false")
+        lu.assertEquals(Dispatch.request_compact("sess", "t-1"), false, "request_compact answers false")
+
+        -- guard passes: a raising session helper is contained by the pcall
+        _G.maki = {
+            task = {
+                list = function()
+                    return {}
+                end,
+            },
+            session = {
+                notify = function()
+                    error("boom")
+                end,
+                request_compact = function()
+                    error("boom")
+                end,
+            },
+        }
+        lu.assertEquals(Dispatch.message_task("sess", "t-1", "hi"), false, "notify raises")
+        lu.assertEquals(Dispatch.request_compact("sess", "t-1"), false, "request_compact raises")
+    end)
+    _G.maki = nil
+    lu.assertTrue(ok, "guards never raise on a partial host: " .. tostring(err))
+end
+
+-- The same helpers on a healthy host-shaped stub: the positive paths must
+-- return true (the message is delivered, the compaction is queued, the task
+-- is owned by this plugin), never a false result.
+function TestDispatch:test_host_helper_positive_paths_return_true()
+    local ok, err = pcall(function()
+        _G.maki = {
+            task = {
+                list = function()
+                    return { { id = "t-1", name = "r:review", plugin = "project/init.lua" } }
+                end,
+            },
+            session = {
+                notify = function()
+                    return true
+                end,
+                request_compact = function()
+                    return true
+                end,
+            },
+        }
+        lu.assertEquals(Dispatch.owned_task("t-1", "r", "review"), true, "task listed as ours")
+        lu.assertEquals(Dispatch.message_task("sess", "t-1", "hi"), true, "host reports delivered")
+        lu.assertEquals(Dispatch.request_compact("sess", "t-1"), true, "host reports queued")
+    end)
+    _G.maki = nil
+    lu.assertTrue(ok, "positive paths never raise: " .. tostring(err))
 end
 
 -- Negative case (the failed-discovery contract): a catalog whose
@@ -892,11 +907,10 @@ function TestDispatch:test_broken_catalog_fails_closed_through_registry()
     lu.assertEquals(gwarnings, { "w" }, "the catalog's warnings ride along with the error")
 end
 
--- The per-run `call` tables. Pure. `background_call` is a plain constructor:
+-- The per-run `call` table. Pure. `background_call` is a plain constructor:
 -- it carries `used` verbatim (whatever the caller passes -- the background
 -- path passes the `background_plan` start of 0) plus the parent chat session
--- id; `inherited_call` propagates only `bg_session` from the parent call --
--- the nested budget restarts at 0.
+-- id.
 function TestDispatch:test_background_call_carries_used_verbatim_and_the_bg_session()
     local call = Dispatch.background_call("/proj", 3, "sess-D9")
     lu.assertEquals(call, { cwd = "/proj", used = 3, bg_session = "sess-D9" })
@@ -936,7 +950,6 @@ function TestDispatch:test_background_plan_keeps_validation_refusals_out_of_the_
         return specs[name]
     end
     local ok, err = pcall(function()
-        local main = { name = "main", chain = {} }
         local function target(name, extra)
             local t = { specialist = name, brief = "b", claims = {}, scope = { files = {} } }
             for k, v in pairs(extra or {}) do
@@ -960,7 +973,7 @@ function TestDispatch:test_background_plan_keeps_validation_refusals_out_of_the_
             valid[i] = target("v" .. i)
             targets[#targets + 1] = valid[i]
         end
-        local pending, refused, start = Dispatch.background_plan("/tmp/x", targets, main)
+        local pending, refused, start = Dispatch.background_plan("/tmp/x", targets)
         lu.assertEquals(start, 0, "the run starts at 0, never the validation refusal count")
         lu.assertEquals(pending, valid, "every valid target clears validation, in order")
         for _, p in ipairs(pending) do
@@ -984,7 +997,7 @@ function TestDispatch:test_background_plan_keeps_validation_refusals_out_of_the_
         for i = 1, 5 do
             five[i] = target("v" .. i)
         end
-        pending, refused, start = Dispatch.background_plan("/tmp/x", five, main)
+        pending, refused, start = Dispatch.background_plan("/tmp/x", five)
         lu.assertEquals(start, 0)
         lu.assertEquals(pending, { five[1], five[2] }, "the first two targets, in order")
         for _, p in ipairs(pending) do
@@ -999,23 +1012,22 @@ function TestDispatch:test_background_plan_keeps_validation_refusals_out_of_the_
             lu.assertEquals(row.warnings, {})
         end
 
-        -- Policy-refusal interleave: a self-cycle refusal never consumes the
-        -- validation budget either. Under budget 2, the cycle-refused target
-        -- is refused without consuming a count, so both remaining targets
-        -- still clear the budget check.
+        -- Policy-refusal interleave: a review-type specialist dispatched as
+        -- kind = "task" is refused by check_policy without consuming the
+        -- validation budget either. Under budget 2, that refusal leaves both
+        -- remaining targets room to clear the budget check.
         Config.per_turn_budget = 2
-        local policy_invoker = { name = "v1", chain = {} }
-        local cycle_target = target("v1")
-        local budget_targets = { cycle_target, target("v2"), target("v3") }
-        pending, refused, start = Dispatch.background_plan("/tmp/x", budget_targets, policy_invoker)
+        local invalid_policy = target("v1", { kind = "task" })
+        local budget_targets = { invalid_policy, target("v2"), target("v3") }
+        pending, refused, start = Dispatch.background_plan("/tmp/x", budget_targets)
         lu.assertEquals(start, 0)
         lu.assertEquals(#pending, 2)
         lu.assertEquals(pending, { budget_targets[2], budget_targets[3] })
         lu.assertEquals(#refused, 1)
         lu.assertEquals(refused[1].specialist, "v1")
-        lu.assertEquals(refused[1].kind, nil)
+        lu.assertEquals(refused[1].kind, "task")
         lu.assertEquals(refused[1].status, "refused")
-        lu.assertStrContains(refused[1].error, "cycle")
+        lu.assertStrContains(refused[1].error, "review-type specialist")
         lu.assertEquals(refused[1].warnings, {})
 
         -- The peek.used-seeding variant: three valid targets under a budget of 4
@@ -1024,7 +1036,7 @@ function TestDispatch:test_background_plan_keeps_validation_refusals_out_of_the_
         -- used count (3).
         Config.per_turn_budget = 4
         local three = { target("v1"), target("v2"), target("v3") }
-        pending, refused, start = Dispatch.background_plan("/tmp/x", three, main)
+        pending, refused, start = Dispatch.background_plan("/tmp/x", three)
         lu.assertEquals(#pending, 3)
         lu.assertEquals(#refused, 0)
         lu.assertEquals(start, 0, "start is 0, not the validation pass's used count")
@@ -1042,7 +1054,7 @@ function TestDispatch:test_background_plan_keeps_validation_refusals_out_of_the_
             target("v3"),
             target("v4"),
         }
-        pending, refused, start = Dispatch.background_plan("/tmp/x", mixed, main)
+        pending, refused, start = Dispatch.background_plan("/tmp/x", mixed)
         Dispatch._state.claims[1] = nil
         lu.assertEquals(start, 0)
         lu.assertEquals(#pending, 3, "three valid targets clear the budget of 3")
@@ -1058,7 +1070,7 @@ function TestDispatch:test_background_plan_keeps_validation_refusals_out_of_the_
         lu.assertEquals(refused[1].warnings, {})
 
         -- Boundary: an empty target list clears nothing and starts at 0.
-        local pending0, refused0, start0 = Dispatch.background_plan("/tmp/x", {}, main)
+        local pending0, refused0, start0 = Dispatch.background_plan("/tmp/x", {})
         lu.assertEquals(pending0, {})
         lu.assertEquals(refused0, {})
         lu.assertEquals(start0, 0)
@@ -1069,32 +1081,13 @@ function TestDispatch:test_background_plan_keeps_validation_refusals_out_of_the_
     Dispatch._state.claims[1] = nil
     lu.assertTrue(ok, "background_plan runs: " .. tostring(err))
 end
-
-function TestDispatch:test_inherited_call_inherits_bg_session_and_resets_the_budget()
-    local parent = Dispatch.background_call("/proj", 7, "sess-D1")
-    local call = Dispatch.inherited_call("/proj", parent)
-    lu.assertEquals(call, { cwd = "/proj", used = 0, bg_session = "sess-D1" })
-end
-
-function TestDispatch:test_inherited_call_without_a_parent_call_yields_no_bg_session()
-    local call = Dispatch.inherited_call("/proj", nil)
-    lu.assertEquals(call, { cwd = "/proj", used = 0 }, "no parent: nothing inherits, budget restarts")
-    -- a parent call without a bg_session contributes nothing either
-    local groundless = Dispatch.inherited_call("/proj", { cwd = "/proj", used = 9 })
-    lu.assertEquals(groundless, { cwd = "/proj", used = 0 })
-    -- malformed input, negative case: a non-table parent must not smuggle a
-    -- session id into the nested call
-    lu.assertEquals(Dispatch.inherited_call("/proj", "sess-D1"), { cwd = "/proj", used = 0 })
-end
-
 -- Headless refusal: no ctx session id, so there is no task UI to wake.
 function TestDispatch:test_handle_background_refuses_headless()
     local Config = require("specialist_subagents.config")
     lu.assertEquals(Config.allow_background, true, "precondition: the default kill switch allows background")
     local ctx = {}
-    local invoker = { name = "main", chain = {} }
     local target = { specialist = "r", brief = "b", claims = {}, scope = { files = {} } }
-    local text, is_error = Dispatch.handle_background(ctx, { target }, invoker, "/fake")
+    local text, is_error = Dispatch.handle_background(ctx, { target }, "/fake")
     lu.assertEquals(is_error, true)
     lu.assertStrContains(text, "background dispatches need the task UI")
     lu.assertEquals(Config.allow_background, true, "handle_background leaves the option alone")
@@ -1107,7 +1100,7 @@ function TestDispatch:test_handle_action_status_with_no_dispatch_in_flight()
             return "sess-no-match"
         end,
     }
-    local text, is_error = Dispatch.handle_action(ctx, { action = "status" }, { name = "main", chain = {} })
+    local text, is_error = Dispatch.handle_action(ctx, { action = "status" })
     lu.assertEquals(is_error, false)
     lu.assertStrContains(text, "No running specialist dispatches")
 end
@@ -1144,11 +1137,7 @@ function TestDispatch:test_handle_action_message_falls_back_to_task_notify()
             return "sess-fallback"
         end,
     }
-    local text, is_error = Dispatch.handle_action(
-        ctx,
-        { action = "message", dispatch = id, text = "ping" },
-        { name = "main", chain = {} }
-    )
+    local text, is_error = Dispatch.handle_action(ctx, { action = "message", dispatch = id, text = "ping" })
 
     lu.assertEquals(is_error, false)
     lu.assertStrContains(text, "send failed; queued via task notify")
@@ -1195,11 +1184,7 @@ function TestDispatch:test_handle_action_message_fallback_refuses_a_foreign_task
             return "sess-foreign"
         end,
     }
-    local text, is_error = Dispatch.handle_action(
-        ctx,
-        { action = "message", dispatch = id, text = "ping" },
-        { name = "main", chain = {} }
-    )
+    local text, is_error = Dispatch.handle_action(ctx, { action = "message", dispatch = id, text = "ping" })
 
     lu.assertEquals(is_error, false)
     lu.assertStrContains(text, "refused")
@@ -1208,6 +1193,179 @@ function TestDispatch:test_handle_action_message_fallback_refuses_a_foreign_task
 
     Dispatch.running_pop(id)
     _G.maki = nil
+end
+
+-- ---------------------------------------------------------------------------
+-- Aggregate composition: aggregate, review coverage, validation refusals,
+-- and the review reporting footer, driven through the real dispatch tail.
+-- ---------------------------------------------------------------------------
+
+-- A minimal stub of the documented Maki contract for a files-basis review
+-- snapshot: glob returns the matched paths as absolute paths and read returns
+-- file contents.
+local function stub_files_review_maki(files)
+    return {
+        log = {
+            warn = function() end,
+        },
+        fs = {
+            glob = function()
+                return files
+            end,
+            read = function(path)
+                return "content of " .. path
+            end,
+        },
+    }
+end
+
+local function prefill_catalog(cwd, catalog)
+    local Registry = require("specialist_subagents.registry")
+    Registry._cache = {
+        [cwd] = {
+            at = math.huge, -- always fresher than the TTL: no wall clock
+            catalog = catalog or {},
+            warnings = {},
+            errors = {},
+        },
+    }
+end
+
+local function completed_review_result(specialist, files)
+    return {
+        specialist = specialist,
+        kind = "review",
+        status = "done",
+        verdict = "approve-with-suggestions",
+        findings = { { id = "N1", severity = "nit", text = "a nit" } },
+        summary = "looks good",
+        raw = "SUMMARY: looks good\nFINDINGS:\nNIT:\nN1. a nit\nVERDICT: approve-with-suggestions",
+        scope_files = files,
+        warnings = {},
+        tokens = { input = 100, output = 50 },
+        duration_ms = 1000,
+    }
+end
+
+-- A completed files-basis review gets the aggregate, the coverage block, and
+-- the reporting footer after the coverage block.
+function TestDispatch:test_aggregate_text_completed_review_appends_coverage_then_footer()
+    local cwd = "/tmp/proj"
+    local Report = require("specialist_subagents.report")
+    prefill_catalog(cwd, {})
+    _G.maki = stub_files_review_maki({ "/tmp/proj/a.lua" })
+    local targets = {
+        {
+            specialist = "lua-code-reviewer",
+            kind = "review",
+            brief = "review a.lua",
+            scope = { basis = "files", files = { "*.lua" } },
+            claims = {},
+        },
+    }
+    local results = { completed_review_result("lua-code-reviewer", { "a.lua" }) }
+
+    local text = Dispatch._aggregate_text(cwd, targets, results)
+
+    lu.assertStrContains(text, "Specialist delegation: 1 target(s), 1 completed, 0 not completed")
+    lu.assertStrContains(text, "Review coverage:")
+    lu.assertStrContains(text, "a.lua")
+    lu.assertStrContains(text, "Reporting review findings to the user:")
+    lu.assertStrContains(text, Report.reporting_guidance())
+    local coverage_pos = text:find("Review coverage:", 1, true)
+    local footer_pos = text:find("Reporting review findings to the user:", 1, true)
+    lu.assertNotNil(coverage_pos)
+    lu.assertNotNil(footer_pos)
+    lu.assertTrue(footer_pos > coverage_pos, "footer follows the Review coverage block")
+end
+
+-- Task and consult aggregates carry no review reporting footer.
+function TestDispatch:test_aggregate_text_task_and_consult_carry_no_reporting_footer()
+    lu.assertEquals(_G.maki, nil, "precondition: no host global is set")
+    local targets = {
+        {
+            specialist = "test-engineer",
+            kind = "task",
+            brief = "do it",
+            scope = { basis = "changed", files = {} },
+            claims = {},
+        },
+        {
+            specialist = "technical-writer",
+            kind = "consult",
+            brief = "advise",
+            scope = { basis = "changed", files = {} },
+            claims = {},
+        },
+    }
+    local results = {
+        {
+            specialist = "test-engineer",
+            kind = "task",
+            status = "done",
+            summary = "done",
+            scope_files = {},
+            warnings = {},
+        },
+        {
+            specialist = "technical-writer",
+            kind = "consult",
+            status = "done",
+            summary = "advice",
+            scope_files = {},
+            warnings = {},
+        },
+    }
+
+    local text = Dispatch._aggregate_text("/tmp/proj", targets, results)
+
+    lu.assertStrContains(text, "test-engineer (task) -- done")
+    lu.assertStrContains(text, "technical-writer (consult) -- done")
+    lu.assertNotStrContains(text, "Reporting review findings to the user:")
+    lu.assertNotStrContains(text, "Report review findings per specialist")
+end
+
+-- Refused validation targets are listed before the reporting footer, and
+-- after the coverage block.
+function TestDispatch:test_aggregate_text_refused_list_precedes_reporting_footer()
+    local cwd = "/tmp/proj"
+    local Report = require("specialist_subagents.report")
+    prefill_catalog(cwd, {})
+    _G.maki = stub_files_review_maki({ "/tmp/proj/a.lua" })
+    local targets = {
+        {
+            specialist = "lua-code-reviewer",
+            kind = "review",
+            brief = "review a.lua",
+            scope = { basis = "files", files = { "*.lua" } },
+            claims = {},
+        },
+    }
+    local results = { completed_review_result("lua-code-reviewer", { "a.lua" }) }
+    local refused = {
+        {
+            specialist = "ghost",
+            kind = "review",
+            status = "refused",
+            error = "unknown specialist: ghost",
+            warnings = {},
+        },
+    }
+
+    local text = Dispatch._aggregate_text(cwd, targets, results, refused)
+
+    lu.assertStrContains(text, "Refused at validation (no session opened):")
+    lu.assertStrContains(text, "unknown specialist: ghost")
+    lu.assertStrContains(text, "Reporting review findings to the user:")
+    lu.assertStrContains(text, Report.reporting_guidance())
+    local coverage_pos = text:find("Review coverage:", 1, true)
+    local refused_pos = text:find("Refused at validation (no session opened):", 1, true)
+    local footer_pos = text:find("Reporting review findings to the user:", 1, true)
+    lu.assertNotNil(coverage_pos)
+    lu.assertNotNil(refused_pos)
+    lu.assertNotNil(footer_pos)
+    lu.assertTrue(refused_pos > coverage_pos, "refused block follows the coverage block")
+    lu.assertTrue(footer_pos > refused_pos, "footer follows the refused block")
 end
 
 return TestDispatch

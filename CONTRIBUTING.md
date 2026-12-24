@@ -23,7 +23,10 @@ on bugs and workflow issues, but any type of contribution is welcome.
    - [just](https://just.systems/)
 3. Ensure your editor loads [`.editorconfig`](./.editorconfig).
 4. Run `just` to see available tasks.
-5. Read and follow [`STYLE.md`](./STYLE.md).
+5. Read and follow [`STYLE.md`](./STYLE.md) and
+   [`SECURITY.md`](./SECURITY.md). Changes to permission grants, privileged
+   operations, or security controls must update `SECURITY.md`,
+   `plugin.toml`, and the relevant specialist review instructions together.
 
 ## Maki config
 

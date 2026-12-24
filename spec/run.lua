@@ -22,7 +22,6 @@ runner:runSuiteByInstances({
     { "TestConfig", require("config_spec") },
     { "TestDispatch", require("dispatch_spec") },
     { "TestGit", require("git_spec") },
-    { "TestLedger", require("ledger_spec") },
     { "TestPermissions", require("permissions_spec") },
     { "TestRegistry", require("registry_spec") },
     { "TestReport", require("report_spec") },

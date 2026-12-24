@@ -47,7 +47,6 @@ local TOP_LEVEL_KEYS = {
     thinking = true,
     tools = true,
     review = true,
-    delegate = true,
     max_iterations = true,
     omit_agents_md = true,
     skills = true,
@@ -56,7 +55,6 @@ local TOP_LEVEL_KEYS = {
 local MODEL_KEYS = { tier = true, spec = true }
 local TOOLS_KEYS = { only = true, except = true }
 local REVIEW_KEYS = { files = true }
-local DELEGATE_KEYS = { reviews = true }
 
 local function unknown_keys(warnings, name, prefix, tbl, allowed)
     for k in pairs(tbl) do
@@ -193,30 +191,6 @@ function M.validate(def)
             return fail("max_iterations must be a positive integer")
         end
         norm.max_iterations = def.max_iterations
-    end
-
-    if def.type == "review" then
-        if def.delegate ~= nil then
-            warnings[#warnings + 1] = string.format(
-                "specialist %q is a review type; delegate is ignored (reviewers are leaves without a delegate tool)",
-                def.name
-            )
-        end
-    else
-        local delegate = { reviews = false }
-        if def.delegate ~= nil then
-            if type(def.delegate) ~= "table" then
-                return fail("delegate must be a table { reviews = bool }")
-            end
-            unknown_keys(warnings, def.name, "delegate.", def.delegate, DELEGATE_KEYS)
-            if def.delegate.reviews ~= nil then
-                if type(def.delegate.reviews) ~= "boolean" then
-                    return fail("delegate.reviews must be a boolean")
-                end
-                delegate.reviews = def.delegate.reviews
-            end
-        end
-        norm.delegate = delegate
     end
 
     return norm, nil, warnings

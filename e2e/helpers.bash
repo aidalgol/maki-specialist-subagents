@@ -89,10 +89,10 @@ EOF
 }
 
 # The fixture's .maki/init.lua. The iteration cap is raised well above the
-# default: several tests re-review the same scope on purpose (corruption
-# scenarios), which the default fix<->re-review cap of 3 would refuse.
-# Only the strict_claims variant needs the extra opt; M.setup reaches the
-# config module without a dotted require, which maki's loader refuses.
+# default: several tests review the same scope more than the default
+# fix<->re-review cap of 3 allows. Only the strict_claims variant needs the
+# extra opt; M.setup reaches the config module without a dotted require,
+# which maki's loader refuses.
 write_fixture_init() {
     local strict_line=""
     if [ "${1:-}" = "strict_claims" ]; then
@@ -160,32 +160,6 @@ run_maki_resume() {
             --max-turns "$E2E_MAX_TURNS" --max-budget-usd "$E2E_BUDGET_USD" \
             "$@" "$prompt"
     )
-}
-
-# The fixture's review ledger directory:
-# state_dir()/specialists/<hash(project cwd)>/, where hash is the plugin's
-# two-lane FNV-1a computed with double-precision multiplication (Luau
-# numbers are doubles, so the exact integer product is rounded first).
-# Needs python3 and jq. Prints the directory path.
-ledger_dir() {
-    python3 - "$FIXTURE" <<'PYEOF'
-import sys
-
-def fnv1a32(data, basis):
-    h = basis
-    for b in data.encode():
-        h = h ^ b
-        h = int(float(h) * 16777619.0) % (2**32)
-    return h
-
-cwd = sys.argv[1]
-print(f"{fnv1a32(cwd, 2166136261):08x}{fnv1a32(cwd, 3184587111):08x}")
-PYEOF
-}
-
-# Full path of the fixture's ledger.json (may not exist yet).
-ledger_file() {
-    printf '%s\n' "$XDG_STATE_HOME/maki/specialists/$(ledger_dir)/ledger.json"
 }
 
 # The most recent session id in the fixture project (from `maki session list`).

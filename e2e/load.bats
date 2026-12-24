@@ -17,7 +17,7 @@ setup() {
     run bash -c "cd '$FIXTURE' && maki --trust prompt --tools --names"
     assert_success
     assert_output --partial 'delegate'
-    assert_output --partial 'specialist_reviews'
+    refute_output --partial 'specialist_reviews'
 }
 
 # The delegate tool itself stays registered while discovery fails.

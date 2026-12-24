@@ -6,24 +6,39 @@ SPDX-License-Identifier: MIT
 
 # Maki `specialist-subagents`
 
-Maki plugin for defining custom specialist subagents with delegation workflows
-built into the harness: a two-type specialist system, nested delegation, a
-review ledger that deduplicates reviews by file content and review scope, and
-budgets that bound the cost of deep delegation trees. It is inspired by the
-generic agent definitions in other coding agents such as OpenCode.
+An opinionated Maki plugin for defining and running specialist subagents.
+Rather than generic subagents with a prompt file as in OpenCode, this plugin
+provides more structured harnessing for consistent behaviour and reporting from
+subagents.
 
-## What the plugin provides
+A specialist is defined by a Lua module and a markdown instruction file, which
+defines the specialist's role. Both are located under either the project-local
+`.maki/` directory or the user's global Maki config directory.
 
-| Tool / command             | Audience    | Purpose                                                                                                                                                                                                                                |
-| -------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delegate`                 | main only   | Dispatch specialists: one scalar dispatch, or a `targets` list that fans out in parallel and returns one aggregated report. `background = true` runs the dispatch in the background; `action` queries or reaches in-flight dispatches. |
-| `specialist_reviews`       | main + subs | Read-only ledger query: which changed files have review coverage that is fresh against the current file content and review scope.                                                                                                      |
-| `/specialists`             | user        | Catalog, live invocations, recent coverage.                                                                                                                                                                                            |
-| bundled skill              | main        | `specialist-subagents` skill that documents how to author specialist definitions; see [Bundled skill](#bundled-skill).                                                                                                                 |
-| prompt hint (`tool_usage`) | main        | Fresh catalog plus delegation guidance, rebuilt every run.                                                                                                                                                                             |
+- **Project**
+  - `<project>/.maki/lua/specialists/<module_name>.lua`
+  - `<project>/.maki/specialists/<name>.md`
+- **Global**
+  - `~/.config/maki/lua/specialists/<module_name>.lua`
+  - `~/.config/maki/specialists/<name>.md`
 
-No command dispatches specialists. You ask the top-level Maki
-agent to hand off parts of the task to a specialist, for example:
+(The basename of the Lua module must be a valid require path, but
+nothing restricts the markdown file. For example, `test_engineer.lua` +
+`test-engineer.md` would be valid; `test-engineer.lua` + `test-engineer.md`
+would not.)
+
+A specialist has a `type` field, which makes the specialist either a reviewer or
+an implementor. A reviewer is a specialised code-reviewer, while an implementor
+writes code. The idea behind this approach is that you get better results by
+delegating (some of) the coding agent's work to subagents with focused prompts
+than you would from having the top-level agent do everything, or from delegating
+tasks to generic subagents.
+
+## Invoking
+
+The plugin gives the main agent a `delegate` tool; specialists never dispatch.
+No command dispatches specialists. You simply ask the top-level Maki agent to
+hand off parts of the task to a specialist, for example:
 
 > Have the technical-writer specialist review the uncommitted changes.
 
@@ -34,58 +49,51 @@ agent to hand off parts of the task to a specialist, for example:
 > options. Consult the ux-designer specialist when drafting your plan. Have the
 > test-engineer specialist review your draft plan and propose a test plan.
 
-A dispatch flows from your session through the specialist sessions and
-returns as one aggregated report:
+The orchestrator may also decide to invoke a specialist based on the contents of
+the specialist's `description`. Run `/specialists` to see the discovered catalog
+and any live invocations.
 
-```mermaid
-flowchart TD
-    you["You (chat UI)"]
-    main["Main agent session"]
-    dl["delegate dispatch"]
-    impl["Implementation specialist sub session"]
-    rev["Review specialist sub sessions (parallel)"]
-    led[("Review ledger")]
-    rep["Aggregated report: verdicts, costs, coverage table"]
-    rcpt["Receipt with the dispatch id"]
-    relay["Permission relay window"]
+## The `AGENTS.md` gate recipe
 
-    you --> main
+If you want some of your specialists to act as a final review gate, verified by
+the harness rather than trusted as a convention, put the following recipe in
+your project's `AGENTS.md`:
 
-    main -- "task or review" --> dl
-    dl -- "targets fan-out" --> rev
-    dl -- "scalar dispatch" --> impl
-    dl -- "background = true" --> rcpt
-    rcpt -. "aggregated report arrives later as a message" .-> main
+> Before finishing, dispatch the relevant area specialists in one `delegate`
+> `targets` call (your judgment). Completion requires the report's coverage
+> table to show every changed file passing, with no `UNCOVERED` entries, and
+> the verdict to satisfy the verdict condition. All three canonical verdicts
+> count as parsed review coverage; a missing or unknown verdict counts as
+> nothing. Only `approve` and `approve-with-suggestions` satisfy the completion
+> gate (once coverage is complete); `request-changes` leaves blocking findings
+> unresolved. Report remaining findings to the user instead of fixing them or
+> rerunning the review. Every review dispatch runs a fresh session.
 
-    dl -- "look up changed files" --> led
-    led -- "fresh: run the review<br/>cached: return recorded verdict<br/>identical in-flight: join the session" --> dl
+## Report format
 
-    main -. "specialist_reviews: check prior coverage" .-> led
+The plugin instructs the main session to report each review specialist's
+remaining findings under a verdict heading, grouped by severity (`BLOCKING`,
+`HIGH`, `MEDIUM`, `LOW`, `NIT`) with per-severity IDs (`B1.`, `H1.`, and so on).
+Each finding keeps its ID, cited `file:line` location, and text. The
+orchestrator states separately which findings it fixed and omits empty severity
+sections.
 
-    impl -- "nested review: fix and re-review" --> rev
-    rev -- "record verdicts" --> led
+The heading and summary depend on the verdict:
 
-    rev -- "review verdicts" --> rep
-    impl -- "task results" --> rep
-    rep --> main
+| Verdict | Heading and summary |
+| ------- | ------------------- |
+| `request-changes` | **Request Changes** — "Blocking issues found!" followed by all non-empty severity sections. |
+| `approve-with-suggestions` | **Approve with suggestions** — "N non-blocking findings." followed by the non-empty sections other than BLOCKING. `N` is the total number of findings across all severities. |
+| `approve` | **Approve** — "No findings." and no severity sections. |
 
-    impl -- "permission prompt" --> relay
-    rev -- "permission prompt" --> relay
-    relay --> you
-```
+A missing or unknown verdict has no heading; the orchestrator reports it as an
+unparsed verdict, which satisfies no gate.
 
-## Specialist definitions
+## Specialist definition schema
 
-A specialist is defined by a Lua module and a markdown instruction file, located under either the
-project-local `.maki/` directory or the user's global Maki config directory.
-
-- Project: `<project>/.maki/lua/specialists/`
-- Global: `~/.config/maki/lua/specialists/`
-
-The basename of the Lua module must be a valid require path, but nothing
-restricts the markdown file. For example, `test_engineer.lua` +
-`test-engineer.md` would be valid; `test-engineer.lua` + `test-engineer.md`
-would not.
+Below is an example Lua table defining a specialist, showing all available
+parameters. See this project's specialists for real-world examples of specialist
+definitions and role instructions.
 
 ```lua
 -- .maki/lua/specialists/scss_reviewer.lua
@@ -98,15 +106,18 @@ return {
   type = "review",
 
   -- Required. Brief description of the specialist's role.
+  -- Gives the orchestrator hints on when to invoke the specialist, similar to
+  -- the description of an agent skill.
   description = "Reviews SCSS for selector hygiene, BEM compliance, and dead styles.",
 
-  -- Optional. Name of the instructions file. Defaults to "<name>.md" if not specified.
+  -- Optional. Name of the instruction file. The name is optional; the file
+  -- is required. Defaults to "<name>.md" if not specified.
   instructions = "scss-reviewer.md",
 
   -- Optional. Specifies a model tier or exact model. Defaults to the parent
   -- model if unspecified.
   model = {
-    tier = "weak" -- Clamped to the parent's tier.
+    tier = "weak", -- Clamped to the parent's tier.
     -- spec = "..."  -- Pins one model; wins if both tier and spec are set.
   },
 
@@ -124,8 +135,8 @@ return {
     -- except = { "..." }
   },
 
-  -- Optional. Advisory only. Indicates to the user which files to which this
-  -- specialist applies.
+  -- Optional. Advisory only. Indicates to the user which files this specialist
+  -- applies to.
   review = { files = { "**/*.scss" } },
 
   -- Optional. Caps the fix<->re-review iterations on this specialist's
@@ -137,13 +148,8 @@ return {
   omit_agents_md = true,
 
   -- Optional. Give the specialist the parent chat's MCP servers' tools.
-  -- Default false; valid for both types. Maki injects their definitions each
-  -- turn (deferred behind `tool_search`), so do not list MCP tools in `tools`.
-  -- Cost caveat: on a chat with MCP servers, the session prices at every
-  -- plugin permission except `agent` and `input`, so the plugin must hold
-  -- them (it holds `env` and `session_settings` for this reason). On a chat
-  -- without MCP servers it costs nothing. If the plugin cannot pay, dispatch
-  -- fails with the host's permission error naming the shortfall.
+  -- Default false; valid for both types.
+  -- Maki injects their definitions each turn, so do not list MCP tools in `tools`.
   mcp = true,
 
   -- Optional. Skills for this specialist to always load. Valid for both
@@ -152,142 +158,70 @@ return {
 }
 ```
 
-One additional field that is valid only when `type = "implementation"`.
+Duplicate specialist names and invalid keys emit warnings, listed in the output
+of the `/specialists` command. A requested skill that cannot be found is only
+logged, and the specialist runs without it.
 
-```lua
-return {
-  -- ...
+An invalid or unloadable definition does not stop the plugin from loading.
+Instead, Maki logs an error naming each broken file with a reason,
+`/specialists` lists it under "Definition errors", and `delegate` refuses every
+dispatch until the definitions are fixed. This happens before any specialist
+runs, rather than leaving you to discover mid-session that specialists you
+expected to use were never invoked.
 
-  -- Allow the specialist to have any reviewer specialist review its own
-  -- changes. Nested delegation exists for this fix<->re-review loop;
-  -- cross-discipline routing is the main agent's job, so `kind = "task"`
-  -- dispatches from a nested session are refused.
-  delegate = { reviews = true },
-}
-```
-
-An invalid definition prevents the plugin from loading: Maki logs an error
-naming each broken file, with a reason. Rather than leaving you to discover
-mid-session that specialists you expected would never run, the error tells you
-up front, saving your time and tokens.
-
-Non-fatal issues can still occur; the plugin still loads, but how you
-learn of them depends on the kind of issue.
-
-At load, definition problems such as duplicate specialist names and invalid keys
-become discovery warnings. `/specialists` lists them under "Discovery warnings",
-and the delegation guidance shown to the main agent includes them. Nothing is
-written to the log.
-
-At dispatch time, problems with a specialist's environment are logged, such as
-a requested skill or instruction file that cannot be found. These surface only
-in the log, so a specialist can run without its intended instructions if you do
-not check.
-
-Because the global specialist definitions are always read, a broken
-global specialist disables the plugin in every project.
+Because global definitions are always read, a broken global specialist breaks
+specialist dispatch in every project.
 
 ### Tool defaults
 
-The default tools available to a specialist depend on the value of the `type`
-field in the specialist definition.
+The default tool set depends on the dispatch kind. A specialist's `type` selects
+the default kind: `review` for `type = "review"`, and `task` for
+`type = "implementation"`.
 
-#### Review
+- **Review and consult invocations** get `read`, `index`, `grep`, `glob`, `list`,
+  `bash`, `webfetch`, and `websearch`. Review tools are broad because a
+  definition cannot know ahead of time what the job needs; Maki's permission
+  system is the security boundary.
+- **Task invocations** get the `general_sub` toolset minus `question`,
+  `delegate`, the over-cost containers (`batch`, `code_execution`, `task`), and
+  capability-less built-ins (`skill`, `todo_write`, `memory`, `view_image`,
+  `task_stop`, `task_message`).
 
-When `type = "review"`, the specialist has read tools plus `bash` and the web
-tools. Review tools are broad because a definition cannot know ahead of time
-what the job needs; Maki's permission system is the security mechanism. You can
-remove any tools via the specialist table field `tools.except`.
+`tools.only` and `tools.except` narrow the applicable set; neither can re-admit
+an excluded tool. A `skills = { ... }` list still works even though `skill` is
+excluded: skill bodies are injected into the system prompt at dispatch.
 
-#### Implementation
+## Permissions
 
-When `type = "implementation"`, the specialist has the full `general_sub`
-toolset, minus interactive tools, plus a nested review-delegation local tool
-when `delegate.reviews` is set (`kind = "task"` is main-only). Two classes of
-tool are always excluded, because maki prices either at permissions this
-plugin does not hold:
+Synchronous specialist sub-sessions use Maki's built-in permission prompt.
+Maki routes their prompts and answers between the parent UI and the sub-session.
 
-- Over-cost containers: `batch`, `code_execution`, and `task`.
-- Capability-less built-ins: `skill`, `todo_write`, `memory`, `view_image`,
-  `task_stop`, and `task_message` declare no capability, which prices the
-  session at every permission except `agent` (more than the plugin's grants).
+Background specialists (`background = true`) have no Maki answer channel, so a
+call that would prompt is denied unless the plugin relays it. The background
+relay is on by default. A window next to the chat input shows the specialist,
+tool, command or input, and requested scopes:
 
-A capability-less tool never stops a session from running: when maki refuses
-to open a session because of a refused tool, the builder retries without it
-and logs a single warning naming everything that was dropped. Note that
-`skills = { ... }` in a specialist definition still works even though `skill`
-is excluded: skill bodies are injected into the system prompt at dispatch time,
-not loaded by the sub session's own `skill` tool.
+- `y` allows the call once.
+- `s` allows the same tool and scopes for that specialist until the session
+  closes.
+- `n` or `Esc` denies the call; the specialist receives guidance and can adapt.
 
-## Background dispatches and in-flight actions
+The window waits 55 seconds. An unanswered prompt, or one that cannot open (for
+example under `maki -p`), is denied rather than left hanging. Relay verdicts are
+not persisted. To avoid repeated prompts, pre-allow recurring commands in
+`.maki/permissions.toml`, for example `ruff *`, `npm run lint*`, or
+`cargo check *`. File writes by implementation specialists inside the project
+are pre-allowed by Maki's builtin `<cwd>/**` rule; web tools follow the
+project's normal permission rules.
 
-A review fan-out can run long. `background = true` on a `delegate` call (scalar
-or `targets` form) returns a receipt immediately: the dispatch id (`bg-<n>`,
-for example, `bg-3`), the specialists involved, and any targets refused at
-validation. The fan-out then runs in a task that outlives the tool call. When
-it completes, the plugin delivers the aggregated report to the session as a
-message (via `maki.session.notify` with `wake = true`). The report is the same
-aggregate and review coverage audit a synchronous call returns, so the
-model's next turn reads it without the user doing anything.
-
-Do not re-dispatch while a background dispatch runs: the review ledger
-deduplicates unchanged content and joins identical in-flight reviews anyway.
-
-Background dispatches are main-only: a nested delegate's call must stay
-synchronous so its result reaches the specialist's own report. They are disabled
-when `allow_background = false`. They are also refused without a task UI (for
-example, under `maki -p`), which has no session to wake; the error says to
-dispatch synchronously.
-
-While a dispatch runs, `action` operates on its specialists instead of
-dispatching new work:
-
-| `action`  | Effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`  | List the in-flight dispatches from this session: ids, elapsed time, and per-specialist state. Read-only, allowed from any invoker.                                                                                                                                                                                                                                                                                                                                            |
-| `message` | Queue `text` to each matched specialist's live session via `Session:send`; it lands at the sub's next turn boundary as an interrupt from its parent. If that send fails while the specialist's task is still live, the text is retried through `maki.session.notify`'s `task` path instead, and the result row says which path delivered. Either way, a compaction is queued (reason `requested`) on the specialist session so its continued run has context room. Main-only. |
-| `stop`    | Close each matched live session, so its blocked prompt returns as cancelled and the normal failure path releases claims and in-flight ledger keys. Main-only.                                                                                                                                                                                                                                                                                                                 |
-
-The `dispatch` option targets one dispatch by id (from a receipt). Without
-it, the action applies to every in-flight dispatch opened from this session;
-an explicit id from another session does not match.
-
-### Compaction around specialist dispatches
-
-Two behaviours keep compaction from interfering with delegation (both can
-be disabled; see [Configuration](#configuration)):
-
-- **Deferring an automatic compaction.** While dispatches opened from a session are
-  still running, an `agent.compact.before` layer defers an automatic
-  compaction of that session by one turn: the model gets a turn to record
-  the in-flight dispatch ids before the summary replaces the history. maki
-  grants at most one such defer between two compactions, ignores `defer`
-  for manual, overflow, and requested compactions, and cannot skip an
-  overflow at all. The defer text carries dispatch counts and ids only,
-  never model or user text.
-- **Requesting compaction on specialists.** After `action = "message"`
-  delivers text into a live specialist session, a compaction is queued on
-  that specialist session (reason `requested`). The parent chat session is
-  never compacted by the plugin; compacting it stays the user's business.
-
-## The `AGENTS.md` gate recipe
-
-If you want some of your specialists to act as a final review gate, verified by
-the harness rather than trusted as a convention, put the following recipe in
-your project's `AGENTS.md` (or instructions):
-
-> Before finishing, dispatch the relevant area specialists in one `delegate`
-> `targets` call (your judgment; see `specialist_reviews` for prior
-> coverage). Completion requires the report's coverage table to show every
-> changed file passing, with no `UNCOVERED` entries. Previously reviewed
-> content returns instantly from the ledger.
-
-The gate relies on both the dedup and the audit: the model chooses whom to
-invoke, and the harness computes what was missed. A final re-review of
-unchanged content is a cache hit, so the gate costs nothing the earlier
-reviews did not already spend.
+Set `permission_relay = false` in `setup()` to remove the background relay.
+Synchronous specialists still use Maki's built-in prompt; background specialist
+prompts are denied. See [SECURITY.md](./SECURITY.md) for the full security and
+permission model.
 
 ## Installing the plugin
+
+This plugin requires Maki 0.8.2 or later.
 
 Global config:
 
@@ -334,92 +268,23 @@ cp -r \
   ~/.config/maki/skills/
 ```
 
+Re-run the `cp` after a pack update, otherwise the loaded skill will be out of
+sync with the loaded plugin.
+
 ```sh
 mkdir -p ~/.config/maki/skills
 ln -s ~/src/path/to/maki-specialist-subagents/skills/specialist-subagents \
   ~/.config/maki/skills/specialist-subagents
 ```
 
-Whichever method you choose, keep the skill in sync with the installed
-version of the plugin; a stale skill misleads the main agent during
-specialist work. Keep these points in mind:
+Maki discovers the skill on the next start or `/reload`.
 
-- A copy is frozen at the revision you copied. Re-run the `cp` after a pack
-  update.
-- A symlink into the pack revision directory goes stale when the pack
-  updates. Prefer the source-checkout symlink.
-- A project-local `.maki/skills/specialist-subagents/` directory overrides
-  the global copy. A project-local install is not recommended unless the
-  project vendors a matching version of the plugin itself. The directory
-  does not exist in a fresh project; create it if you want a project-specific
-  variant of the skill.
-- The `skill` tool discovers the file on the next Maki start or `/reload`.
+Whichever method you choose, keep the skill in sync with the installed version
+of the plugin, otherwise the skill will give the main agent incorrect guidance.
 
-## Permissions guidance
-
-`plugin.toml` grants exactly `agent`, `fs_read`, `fs_write`, `run`, `net`,
-`session_read`, `session_write`, `env`, and `session_settings`; it denies
-`input`. `net` exists only so specialists can be handed the native
-`webfetch`/`websearch` tools and the permission relay can see their prompts;
-the plugin itself makes no network calls and records no permission rules.
-`env` and `session_settings` exist only so a `mcp = true` specialist can pay
-the host's MCP hand-over pricing on a chat with MCP servers; the plugin makes
-no `env` reads and no `session_settings` API calls. The plugin never widens
-anyone's authority: no pre-approvals, no private execution channels, and no
-calls to `register_permission_rule`
-or `set_prompt`. The plugin wraps two maki slots. The `permission.prompt`
-slot answers prompts in the user's name and never bypasses a deny. The
-`agent.compact.before` slot (see
-[Compaction around specialist dispatches](#compaction-around-specialist-dispatches))
-can defer one automatic compaction by one turn and never skips a manual,
-requested, or overflow compaction.
-
-Sub sessions cannot answer permission prompts, so by default a call that
-would prompt is denied. Two mechanisms fill that gap:
-
-**Permission relay (default on; `permission_relay = false` disables).** When
-a specialist sub session's call would prompt (maki fires the
-`permission.prompt` slot for subagent calls too), the plugin opens a small
-window next to the chat input in the parent UI. The window shows the
-specialist name and kind, the tool, the command or input, and the scopes
-the prompt asks about. Keys:
-
-- `y`: allow once, so the call runs with no model round trip.
-- `s`: allow for this specialist, remembered in memory until the session
-  closes, so a repeated identical call (same tool, same scopes) runs silent.
-- `n` (or `Esc`): deny, so the sub receives a guidance message and adapts.
-
-While the window is open the status bar shows the `y` / `s` / `n` keys
-(`maki.ui.set_status_hint`), cleared when the window closes or times out.
-
-The window waits 55 s; if nobody answers (or the window cannot open, for example,
-under `maki -p`), the call is denied with guidance instead of hanging the
-sub. Verdicts record no rules host-side, so relays never persist: allow-always
-answers live only for the session, and `.maki/permissions.toml` remains the way
-to pre-allow recurring commands. Attribution is re-verified against the live
-task list on every relay, so a closed session's cache expires with it. Calls
-from the main session and from other plugins' subagents pass the layer
-untouched, and deny rules and escalated (`ask`) calls never reach it.
-
-The plugin holds `net`, so `webfetch`/`websearch` calls relay like any other
-prompted call: with no project rule, the relay window appears; whether web
-tools are allowed in a project is decided by its Maki permission rules.
-Pre-allow rules cover the rest:
-
-- file writes by implementation specialists inside the project are
-  pre-allowed by maki's builtin `<cwd>/**` rule;
-- add project rules (`.maki/permissions.toml`) for the lint and
-  static-analysis commands your review specialists run, for example,
-  `ruff *`, `npm run lint*`, `cargo check *` (cheaper than answering the
-  relay window on every dispatch);
-- to block web tools in a project, add deny rules for `webfetch`/`websearch`
-  (or never allow them at all); to silence the relay for frequent fetches,
-  pre-allow a rule such as `webfetch *`.
-
-The plugin's own process execution is a fixed git channel only
-(`status`, `diff`, `rev-parse`, `hash-object` via argv arrays); everything a
-specialist runs goes through maki's native `bash` tool and its permission
-machinery.
+Because a project-local `.maki/skills/specialist-subagents/` directory overrides the
+global copy, project-local installs are not recommended unless the project
+vendors a matching version of the plugin.
 
 ## Configuration
 
@@ -430,6 +295,9 @@ can require modules from `~/.config/maki/lua/`, but not from an installed
 pack. The plugin also skips `maki.api.register_options`: that API and the
 `plugins.<name>` config table are for bundled plugins, and Maki rejects the
 table for any other plugin, failing startup.
+
+See [Configuration parameters](./SECURITY.md#configuration-parameters) for every
+option, its default, and its enforcement behaviour.
 
 ### Pack install
 
@@ -469,13 +337,14 @@ options directly:
 require("specialist_subagents").setup({
   max_active = 6,          -- concurrent specialist sessions
   per_turn_budget = 16,    -- delegations per tool call
-  review_max_depth = 2,    -- nested review depth cap
-  iteration_cap = 3,       -- fix<->re-review rounds per (implementer, reviewer, scope)
+  iteration_cap = 3,       -- fix<->re-review rounds per reviewer and scope
   strict_claims = false,   -- reject overlapping path claims instead of warning
                            -- (cross-dispatch and cross-specialist; overlap within
                            -- the same dispatch to the same specialist is exempt)
-  ledger_cap = 500,        -- persisted review ledger entries per project
-  permission_relay = true, -- show specialist permission prompts in the parent UI
+  review_files_cap = 2000, -- max files one files-basis review resolves
+  consult_summary_cap = 4000, -- cap on the consult answer in the aggregate report
+  iteration_ttl = 3600,    -- seconds before iteration bookkeeping expires
+  permission_relay = true, -- show background specialist prompts in the parent UI
   allow_background = true, -- allow background delegate calls (receipt now, report as a message)
   defer_compact = true,    -- defer an automatic compaction once while this session's
                            -- specialist dispatches are running (agent.compact.before layer)
@@ -484,13 +353,5 @@ require("specialist_subagents").setup({
 })
 ```
 
-The ledger persists under `~/.local/state/maki/specialists/<hash(project
-cwd)>/ledger.json`. Entries are keyed by the reviewed file's fingerprint and
-the review-time scope context (a hash over every file in the reviewed set).
-A verdict is reused only when a later dispatch presents the same context: the
-same files, unchanged. A change to any file in the scope therefore invalidates
-the verdicts of the other files in the reviewed set too, because the reviewer
-renders one changeset-level verdict against the whole diff. Entries persisted
-by older plugin versions carry no context and never hit. The first review
-after the upgrade therefore re-reviews and re-records. `force_review = true`
-still bypasses the cache explicitly.
+`setup()` merges only the keys you pass, ignoring unknown keys and mismatched
+types; the example lists every default.

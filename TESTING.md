@@ -20,11 +20,10 @@ Run with the command `just test`.
 
 The `e2e/` directory holds a bats suite that drives the `maki` CLI
 headlessly against a fixture repository. It covers plugin tool registration,
-review fan-outs and the review cache, task dispatch, in-flight joins, path
-claims, and purge on raise. Background refusal and ledger corruption handling
-are unit tests now (`spec/dispatch_spec.lua`, `spec/ledger_spec.lua`), not e2e
-cases. The behaviors that need a live TUI session are listed under [Manual
-test list](#manual-test-list).
+review fan-outs, task dispatch, path claims, and purge on raise. Background
+refusal is a unit test (`spec/dispatch_spec.lua`), not an e2e case. The
+behaviors that need a live TUI session are listed under [Manual test
+list](#manual-test-list).
 
 Every test builds its own fixture repository in a temporary directory: one
 committed source file plus a small working-tree change, the plugin core
@@ -36,8 +35,8 @@ The suite runs live model turns (except the model-free `e2e/load.bats`);
 the model is specified by the environment variable `E2E_MODEL`.
 
 Run the whole suite with the command `just e2e MODEL_ID`, one file
-with `E2E_MODEL=MODEL_ID bats e2e/review-cache.bats`, or one test with
-`E2E_MODEL=MODEL_ID bats --filter "cache hit" e2e`.
+with `E2E_MODEL=MODEL_ID bats e2e/review.bats`, or one test with
+`E2E_MODEL=MODEL_ID bats --filter "review fan-out" e2e`.
 
 ## Manual test list
 
@@ -47,7 +46,7 @@ Maki session in this repo. Results are read from four places: the `delegate`
 tool result in the main chat, popups and the status bar, the `/tasks` tab
 (specialist transcript tabs), and messages arriving in the main chat.
 
-### Permission relay status bar
+### Synchronous permission prompt
 
 Setup: a session not in YOLO/auto-approve mode; `permission_relay = true`
 (default). This repo has no `.maki/permissions.toml`, so any specialist bash
@@ -61,7 +60,30 @@ Dispatch a task to test-engineer with the brief: "Run exactly this command in ba
 
 Look for:
 
-1. While the specialist's bash call is pending, a popup titled
+1. While the specialist's bash call is pending, Maki's built-in `[subtask]`
+   permission prompt opens, showing the bash command. The plugin's
+   `specialist permission` window does not open.
+2. Answer the prompt: the specialist receives the allowed result or the
+   denial.
+3. Repeat with `permission_relay = false` in a `setup({ permission_relay =
+   false })` call in `.maki/init.lua` (`/reload` first): Maki's built-in
+   `[subtask]` permission prompt still opens.
+
+### Background permission relay
+
+Setup: a session not in YOLO/auto-approve mode; `permission_relay = true`
+(default) and `allow_background = true` (default). This repo has no
+`.maki/permissions.toml`, so any specialist bash call prompts.
+
+Prompt to type:
+
+```text
+Use delegate with background = true to dispatch a task to test-engineer with the brief: "Run exactly this command in bash and report its output: echo relay-probe"
+```
+
+Look for:
+
+1. While the background specialist's bash call is pending, a popup titled
    `specialist permission` opens at the input caret, showing the bash
    command.
 2. The status bar shows the hints `y allow`, `s always`, `n deny`.
@@ -72,9 +94,27 @@ call in the specialist permission relay.`, visible in the specialist's
 4. Repeat with a fresh dispatch and do not answer: after ~55 s the window
    times out on its own, the hints clear, and the call is denied with the
    `The specialist permission relay timed out (no user answer).` guidance.
+5. Repeat with a fresh dispatch and press y: the command runs and the
+   specialist receives its output. Repeat again and press s: the command
+   runs, and the decision is cached for that specialist session only.
 
-Note: s (`allow for this specialist`) caches the decision for that
-specialist session only.
+### Background permission relay disabled
+
+Setup: `permission_relay = false` in a `setup({ permission_relay = false })`
+call in `.maki/init.lua` (`/reload` first), a session not in YOLO/auto-approve
+mode, and `allow_background = true` (default).
+
+Prompt to type:
+
+```text
+Use delegate with background = true to dispatch a task to test-engineer with the brief: "Run exactly this command in bash and report its output: echo relay-probe"
+```
+
+Look for:
+
+1. The plugin's `specialist permission` window does not open.
+2. The specialist's bash call is denied, and the denial appears in the
+   specialist's transcript tab under `/tasks` or in its final report.
 
 ### Background dispatch flow
 
@@ -99,7 +139,8 @@ Look for:
 5. When the specialist finishes, an aggregate report arrives as a message in the main chat. The
    notification display reads `specialist-subagents: bg-1 finished (1/1 completed)`, the report head
    reads `Specialist delegation: 1 target(s), 1 completed, 0 not completed`, and its section reads
-   `== test-engineer (task) -- done`.
+   `== test-engineer (task) -- done`. For a completed review target, the report also ends with the
+   `Reporting review findings to the user:` footer after the review coverage table.
 6. Re-run the dispatch. Open the specialist's task tab and press Esc while it is running. Because
    the session is pinned to this chat, stopping that task cancels the prompt, and the specialist's
    report section reads `Error: prompt failed: stopped by user`.
@@ -121,51 +162,6 @@ The call returns immediately without opening a session, with an error starting
 Note: headless refusal is unit-tested in `spec/dispatch_spec.lua`. `maki -p`
 refuses `background = true` because the plugin gates on a live session and
 the task UI.
-
-### Nested delegation
-
-Setup: a live TUI session.
-
-Prompt to type:
-
-```text
-Dispatch a task to test-engineer with the brief: "1. Report your delegate tool's input_schema verbatim. 2. Call delegate with exactly {\"technical-writer\": {\"brief\": \"Reply with the single word OK.\", \"scope\": {\"basis\": \"changed\"}}} and return the full result text. 3. Call delegate again with the same input plus \"kind\": \"task\", even though the schema does not list kind, and return the full result text."
-```
-
-Where to look: the specialist's final report returns as the `delegate` tool
-result in the main chat (its live transcript is also visible in its tab under
-`/tasks`).
-
-Look for:
-
-1. Step 1: the report lists only the review targets (lua-code-reviewer,
-   security-engineer, technical-writer) and no `kind` parameter in the
-   `input_schema`.
-2. Step 2: on the current Maki version the result fails with text containing
-   `attempt to yield`, the documented yield limitation. The failure can name
-   the scan, the fan-out, or a pipeline error depending on catalog-cache
-   timing; every variant contains `attempt to yield`. A failure that contains
-   `attempt to yield` is the yield limitation; any other failure is a new bug.
-   Investigate it. After the Maki fix (see the root-cause note after this
-   list), this step must return an aggregate report, a technical-writer review
-   over no changed files.
-3. Step 3: the plugin's policy refusal, exactly
-   `task dispatches are main-only: route cross-discipline work through the
-   orchestrator, not a nested dispatch` (`lua/specialist_subagents/dispatch.lua:443`).
-   This depends on Maki not schema-validating local-tool input; if Maki
-   starts validating, this step returns a schema rejection instead. Either
-   outcome documents the by-design refusal. Record which one happened.
-
-Note: the yield limitation is not headless-specific. It applies to every
-local-tool handler, TUI included. Root cause: Maki invokes
-`local_tools` handlers synchronously (`maki-lua/src/api/agent.rs`
-`call_local_tool` uses a synchronous `Function::call`; registered tools use
-`call_async` (`api/tool.rs:1471`), which is what Maki is expected to use for
-local handlers). Nested dispatch therefore cannot run in a local-tool handler
-today.
-This test runs in the TUI because the TUI is where the limitation can be
-observed, not because nested dispatch works there. Main-to-specialist
-dispatches are unaffected.
 
 ### Discovery read denial
 

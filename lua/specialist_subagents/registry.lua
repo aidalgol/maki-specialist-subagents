@@ -26,7 +26,6 @@ if not ok_compat or type(Compat) ~= "table" then
 end
 
 local Spec = Compat.require("specialist_subagents.spec", "./spec")
-local Ledger = Compat.require("specialist_subagents.ledger", "./ledger")
 
 local CATALOG_TTL = 5 -- seconds
 
@@ -54,6 +53,16 @@ local function try_require(module_name)
         return nil, "not_found"
     end
     return nil, msg
+end
+
+-- Classify a host error text as "plain missing file" versus a real
+-- failure. The host renders ENOENT as "No such file or directory"
+-- (capitalised), so match case-insensitively; anything else is a real error
+-- and must not be mistaken for a missing file. Used by the registry
+-- scan-failure branch's missing-dir check.
+function M.read_error_is_missing(msg)
+    local lowered = tostring(msg):lower()
+    return lowered:find("not found", 1, true) ~= nil or lowered:find("no such", 1, true) ~= nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -112,16 +121,6 @@ local function valid_stem(stem)
     return type(stem) == "string" and stem:match("^[A-Za-z_][A-Za-z0-9_]*$") ~= nil
 end
 
--- True when the error text is a Lua "attempt to yield" failure: the maki
--- host stopped the handler mid-call because the context cannot yield
--- (local tool handlers), not because a definition is broken. The match is
--- intentionally case-insensitive: the documented failure text is a plain
--- substring match, and lowercasing widens the acceptance without changing
--- the outcome on the documented lowercase text.
-function M.is_host_yield_error(msg)
-    return type(msg) == "string" and msg:lower():find("attempt to yield", 1, true) ~= nil
-end
-
 -- Discover specialists for a project cwd. Returns (catalog, warnings, errors)
 -- where catalog maps name -> normalized spec with `.source` (root kind +
 -- path). `errors` are fatal: the plugin refuses to dispatch while any
@@ -140,34 +139,18 @@ function M.discover(cwd)
     local errors = {}
 
     local function scan(root_kind, root, module_prefix)
-        -- maki 0.7.4 invokes local_tools handlers with a synchronous
-        -- Function::call (maki-lua/src/api/agent.rs, call_local_tool, 2217-2226;
-        -- registered tools use call_async, api/tool.rs:1471), so the yielding
-        -- maki.fs.glob below raises when the handler runs in a nested-delegation
-        -- context. The classifier in the error branch below tells that host
-        -- limitation apart from a real scan failure.
-        -- See CONTRIBUTING.md's "Nested delegation" section for the host context.
         local ok_glob, files, gerr = pcall(maki.fs.glob, "*.lua", { path = root, gitignore = false })
         if not ok_glob then
             files, gerr = nil, files
         end
         if not files then
-            -- A missing directory is a normal, empty root, so the ledger
-            -- module's shared, case-insensitive classifier decides instead
-            -- of matching the host's error text inline.
-            if gerr and Ledger.read_error_is_missing(gerr) then
+            -- A missing directory is a normal, empty root.
+            if gerr and M.read_error_is_missing(gerr) then
                 return
             end
-            if M.is_host_yield_error(gerr) then
-                errors[#errors + 1] = root_kind
-                    .. " specialists scan failed: maki host limitation ("
-                    .. tostring(gerr)
-                    .. '): the handler running this scan cannot yield (maki local_tools handlers are invoked without a resumable coroutine), so nested dispatch cannot run here — this is not a broken definition; see CONTRIBUTING.md "Nested delegation".'
-            else
-                -- fail closed: a scan that failed for any other reason must
-                -- not look like "no specialists found"
-                errors[#errors + 1] = root_kind .. " specialists scan failed: " .. tostring(gerr)
-            end
+            -- fail closed: a scan that failed for any other reason must
+            -- not look like "no specialists found"
+            errors[#errors + 1] = root_kind .. " specialists scan failed: " .. tostring(gerr)
             return
         end
         table.sort(files)
@@ -245,10 +228,12 @@ function M.get(cwd, name)
     return catalog[name], nil, warnings
 end
 
--- Read a specialist's instruction body file: `spec.instructions` (default
--- "<name>.md") looked up in the project root first, then the global
--- root. Returns (body, nil, path), or (nil, error) when neither root
--- has the file.
+-- Read a specialist's required instruction file into a body string:
+-- `spec.instructions` (default "<name>.md") looked up in the project root
+-- first, then the global root. Returns (body, nil, path), or (nil, error)
+-- when neither root has the file or a read fails for a reason other than a
+-- missing file. Dispatch fails when the body is missing; the caller rejects
+-- an empty file.
 function M.read_body(cwd, spec)
     local roots, roots_err = M.roots(cwd)
     if not roots then
@@ -257,16 +242,23 @@ function M.read_body(cwd, spec)
     local fname = spec.instructions or (spec.name .. ".md")
     for _, root in ipairs({ roots.project.bodies, roots.global.bodies }) do
         local path = maki.fs.joinpath(root, fname)
-        local ok, text = pcall(function()
+        local ok, text, rerr = pcall(function()
             return maki.fs.read(path)
         end)
         if ok and type(text) == "string" then
             return text, nil, path
         end
+        -- A missing file falls through to the next root. Any other read
+        -- failure is real: report it instead of misreporting the file as
+        -- absent, and do not silently substitute the other root's file.
+        local err = ok and rerr or text
+        if err ~= nil and not M.read_error_is_missing(err) then
+            return nil, string.format("cannot read instruction file %s: %s", path, tostring(err))
+        end
     end
     return nil,
         string.format(
-            "instruction body %q not found (looked in %s and %s)",
+            "required instruction file %q not found (looked in %s and %s)",
             fname,
             roots.project.bodies,
             roots.global.bodies

@@ -2,9 +2,9 @@
 #
 # SPDX-License-Identifier: MIT
 
-# Task dispatch and in-flight join, driven through one live `maki -p` run
-# per test. Nested delegation is not covered here: see CONTRIBUTING.md for
-# the headless limitation.
+# Task dispatch, driven through one live `maki -p` run per test. Specialists
+# never dispatch: review dispatches are covered in review.bats, driven from
+# the main session.
 
 load 'helpers'
 
@@ -24,20 +24,4 @@ setup() {
     assert grep -qF -- 'Claims: notes/**' <<<"$report"
     assert_file_exist "$FIXTURE/notes/note.md"
     assert [ "$(cat "$FIXTURE/notes/note.md")" = "written-by-e2e" ]
-}
-
-# Two identical review targets in one fan-out run one session, and the
-# report flags the joined row.
-@test "identical review targets join the in-flight session" {
-    run run_maki 'Call the delegate tool with exactly these arguments: {"targets":[{"specialist":"pass-reviewer","brief":"Review the file src/greet.sh","scope":{"files":["src/greet.sh"]}},{"specialist":"pass-reviewer","brief":"Review the file src/greet.sh","scope":{"files":["src/greet.sh"]}}]}. Then quote the full tool output verbatim in your reply. Do not dispatch anything else.'
-    assert_success
-    assert [ "$(is_error_of "$output")" = "false" ]
-    local report
-    report="$(result_of "$output")"
-    assert grep -qF -- 'JOINED IN-FLIGHT SESSION' <<<"$report"
-    # one shared session: exactly one ledger entry for this review
-    local ledger
-    ledger="$(ledger_file)"
-    assert_file_exist "$ledger"
-    assert [ "$(jq '.entries | length' "$ledger")" -eq 1 ]
 }
