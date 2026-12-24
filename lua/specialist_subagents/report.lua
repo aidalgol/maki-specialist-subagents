@@ -772,8 +772,9 @@ function M.reporting_footer(results)
 end
 
 -- Background dispatch receipt: returned by the tool call immediately, while
--- the fan-out runs in a spawned task. `refused` lists targets rejected by
--- the synchronous validation pass (they never opened a session).
+-- the fan-out runs in a spawned task. `targets` lists the dispatchable
+-- targets cleared for the run by the synchronous validation pass; `refused`
+-- lists targets rejected there (they never open a session).
 function M.format_receipt(dispatch_id, targets, refused)
     local names = {}
     for _, t in ipairs(targets) do

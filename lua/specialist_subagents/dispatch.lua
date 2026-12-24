@@ -1374,10 +1374,11 @@ local function fan_out_worker(sem, ctx, call, disp_id, idx, target, results)
     results[idx] = res
 end
 
--- `background = true`: validate synchronously (violations come back as
--- immediate tool errors), then move the fan-out plus the aggregation into a
--- single maki.async.spawn and return a receipt. The spawned task delivers
--- the aggregate report via maki.session.notify (wake = true).
+-- `background = true`: validate synchronously (all-refused requests come back
+-- as immediate tool errors; partial refusals ride the receipt), then move the
+-- fan-out plus the aggregation into a single maki.async.spawn and return a
+-- receipt. The spawned task delivers the aggregate report via
+-- maki.session.notify (wake = true).
 function M.handle_background(ctx, targets, cwd)
     local parent_session = Permissions.session_id_of(ctx)
     -- Headless: no session id to wake with the results (e.g. under `maki -p`),
@@ -1492,7 +1493,7 @@ function M.handle_background(ctx, targets, cwd)
         return "error: could not start the background dispatch task; dispatch synchronously", true
     end
 
-    return Report.format_receipt(disp_id, targets, refused), false
+    return Report.format_receipt(disp_id, pending, refused), false
 end
 
 -- Shared pipeline for the registered tool. Returns (llm_output_string,
