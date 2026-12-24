@@ -1184,8 +1184,8 @@ end
 
 -- ---------------------------------------------------------------------------
 -- Host helpers for live specialist sessions (all pcall-guarded, best effort:
--- a hostile or pre-0.7.3 host that lacks the API degrades to "delivered
--- nothing", never to an error escaping the tool handler)
+-- a hostless (spec) environment or a host that lacks the API degrades to
+-- "delivered nothing", never to an error escaping the tool handler)
 -- ---------------------------------------------------------------------------
 
 -- Is this task id a live task entry of OURS, i.e. a sub session this plugin

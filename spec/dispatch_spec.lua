@@ -756,7 +756,7 @@ end
 
 -- The host-bound helpers (owned_task, message_task, request_compact) must
 -- degrade to "delivered nothing", never raise, on a hostless (spec)
--- environment or a pre-0.7.3 host lacking the APIs.
+-- environment or a host that lacks the APIs.
 function TestDispatch:test_host_helper_guards_are_all_false_without_a_host()
     lu.assertEquals(_G.maki, nil, "precondition: no host global is set")
     local ok, err = pcall(function()
