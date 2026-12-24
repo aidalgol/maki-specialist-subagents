@@ -5,7 +5,7 @@
 -- Knobs for the specialist-subagents plugin.
 --
 -- Plain table on purpose: `maki.api.register_options` and the `plugins.<name>`
--- config table are for plugins maki ships; for any other plugin, maki rejects
+-- config table are for plugins Maki ships; for any other plugin, Maki rejects
 -- the table and startup fails. Overrides go through `setup()` instead. A
 -- vendored or project .maki/ install calls
 -- `require("specialist_subagents").setup(opts)` from its init.lua (require
