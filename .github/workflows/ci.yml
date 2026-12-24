@@ -16,6 +16,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Setup actions (checkout, submodules, tool installs) run outside runseal;
+# only the repository-controlled lint and test commands are sandboxed.
 jobs:
   stylua:
     name: StyLua
@@ -34,11 +36,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check Markdown
+      - name: Install rumdl
+        id: rumdl
         uses: rvben/rumdl@237760b9734bb27a55594226f9a5aa91eeb33d90 # v0.4.2
         with:
-          command: check
-          path: .
+          install-only: true
+          version: "0.4.4"
+      - name: Check Markdown
+        uses: nolabs-ai/runseal@64a88359c3ed9e53220af539c01aa73e35e96b21 # v0.3.4
+        with:
+          runseal-version: "0.3.4"
+          run: rumdl check . --output-format full
+          policy: |
+            fs:
+              read:
+                - "."
+                - "${{ runner.temp }}/rumdl-bin"
+              write: []
+            network:
+              mode: blocked
 
   reuse:
     name: REUSE
@@ -64,4 +80,15 @@ jobs:
         with:
           luaVersion: "5.5.1"
       - name: Run unit tests
-        run: lua spec/run.lua
+        uses: nolabs-ai/runseal@64a88359c3ed9e53220af539c01aa73e35e96b21 # v0.3.4
+        with:
+          runseal-version: "0.3.4"
+          run: lua spec/run.lua
+          # nono runs in the workspace root, so "." allows only the workspace.
+          policy: |
+            fs:
+              read:
+                - "."
+              write: []
+            network:
+              mode: blocked
