@@ -287,12 +287,16 @@ limit how many targets a call can declare.
 
 **`per_turn_budget`** — number
 
-Counts every target in one `delegate` invocation. A target beyond the cap is
-refused. `background = true` validation preflights every target before spawning,
-so budget and policy refusals are reported before the pending fan-out starts.
-Targets refused at validation never reach the run and never consume run budget;
-the spawned run starts its count at 0, with each pending target counting once,
-fresh, in the run.
+Counts every target in one `delegate` invocation that reaches the budget
+check; spec-resolution and policy refusals consume no count. A target beyond
+the cap is refused. `background = true` validation preflights every target
+before spawning, so budget and policy refusals are reported before the pending
+fan-out starts. In that validation pass, strict-claims refusals also occur
+before the budget check and consume no count. In the shared target pipeline,
+the budget check runs before the strict-claims check, so a strict-claims
+refusal there has already consumed one. Targets refused at validation never
+reach the run and never consume run budget; the spawned run starts its count
+at 0, with each pending target counting once, fresh, in the run.
 
 **`iteration_cap`** — number
 

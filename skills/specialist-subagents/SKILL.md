@@ -298,14 +298,17 @@ Use this primer to choose valid dispatch kinds, scopes, claims, and budgets:
   guide completion; they are not a hard block.
 - **Budgets.** Defaults: `max_active` 6 concurrent sessions shared across
   dispatches, with a same-sized semaphore per fan-out;
-  `per_turn_budget` 16 targets per `delegate` call; and a
-  fix-to-re-review iteration cap of 3 per reviewer and sorted
+  `per_turn_budget` up to 16 targets passing the budget check per `delegate`
+  call; and a fix-to-re-review iteration cap of 3 per reviewer and sorted
   `scope.files`. Iteration state expires after `iteration_ttl` (default
-  3600 seconds) and resets on plugin reload. Override these through
-  `require("specialist_subagents").setup({ ... })`. Every budget is enforced
-  in the dispatch handler, never in prompt text. A target that refuses at
-  spec resolution or policy check never consumes a count; every target that
-  reaches the budget check consumes one.
+  3600 seconds) and resets on plugin reload. Override these through `setup()`:
+  a vendored install calls
+  `require("specialist_subagents").setup({ ... })` from `init.lua`, and a pack
+  install passes a custom `load` function to `maki.pack.add` (see the plugin's
+  README, Configuration). Every budget is enforced in the dispatch handler,
+  never in prompt text. A target that refuses at spec resolution or policy
+  check never consumes a count; every target that reaches the budget check
+  consumes one.
 - **Background dispatches.** `background = true` returns a receipt
   immediately; the aggregated report arrives as a message when the fan-out
   completes. Main-only and refused without a task UI (no session to wake, for
