@@ -5,8 +5,8 @@
 -- Package entrypoint. Maki runs every plugin/*.lua in a pack-installed
 -- package, unless the install declares a custom load function, which then
 -- loads the package in its place; the module registers everything (delegate,
--- /specialists, the prompt hint, the permission relay) at require time
--- either way.
+-- /specialists, the prompt hint, the permission relay, the compact-defer
+-- slot layer) at require time either way.
 --
 -- This file reads no options: Maki scopes require to the calling config dir,
 -- so a pack-installed module is unreachable from init.lua. To configure a
