@@ -55,6 +55,13 @@ function TestGit:test_glob_match_regex_metacharacters_in_patterns_are_literal()
     lu.assertEquals(Git.glob_match("a(b).lua", "aab).lua"), false)
 end
 
+function TestGit:test_glob_match_dot_is_literal()
+    lu.assertEquals(Git.glob_match(".github/**", "xgithub/foo"), false)
+    lu.assertTrue(Git.glob_match(".github/**", ".github/workflows/ci.yml"))
+    lu.assertTrue(Git.glob_match("a.lua", "a.lua"))
+    lu.assertEquals(Git.glob_match("a.lua", "axlua"), false)
+end
+
 function TestGit:test_validate_relpath_traversal_dashes_backslashes()
     lu.assertEquals(Git.validate_relpath("lua/a.lua"), "lua/a.lua")
     lu.assertEquals(Git.validate_relpath("./lua/a.lua"), "lua/a.lua")

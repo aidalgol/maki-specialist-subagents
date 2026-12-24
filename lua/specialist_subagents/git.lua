@@ -77,7 +77,8 @@ function M.validate_relpath(raw)
 end
 
 -- Glob matching for scope filters, claims, and review.files hints.
--- `**` crosses directory separators, `*` and `?` do not.
+-- `**` crosses directory separators, `*` and `?` do not. All characters
+-- except `*`, `?`, and `**` match literally.
 function M.glob_match(pattern, path)
     if type(pattern) ~= "string" or type(path) ~= "string" then
         return false
@@ -99,7 +100,7 @@ function M.glob_match(pattern, path)
             out[#out + 1] = "[^/]"
             i = i + 1
         else
-            out[#out + 1] = c:match("^[%w_%. ]$") and c or ("%" .. c)
+            out[#out + 1] = c:match("^[%w_ ]$") and c or ("%" .. c)
             i = i + 1
         end
     end
