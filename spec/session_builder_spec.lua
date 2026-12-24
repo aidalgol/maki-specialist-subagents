@@ -693,7 +693,7 @@ end
 -- passed; both are privilege boundaries, never defaults.
 function TestSessionBuilder:test_session_opts_composes_name_colon_kind_and_carries_common_fields()
     local defs = { { name = "read" } }
-    local model_spec = { model = "some-model" }
+    local model_spec = "some-model"
     local args =
         SB.session_opts({ name = "scss-reviewer", thinking = "high" }, "review", model_spec, "the system prompt", defs)
     lu.assertEquals(args, {

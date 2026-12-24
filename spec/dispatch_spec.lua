@@ -148,11 +148,10 @@ end
 -- at Config.review_files_cap after resolution, before the content reads: the
 -- surplus is dropped with a warning, never silently.
 function TestDispatch:test_files_basis_scope_truncates_at_review_files_cap_and_warns()
-    local FakeFs = require("fake_fs")
     Config.review_files_cap = 5
     local matched = {}
     for i = 1, 8 do
-        matched[i] = string.format("f%02d.lua", i)
+        matched[i] = string.format("/tmp/proj/f%02d.lua", i)
     end
     local warnings = {}
     local content_reads = 0
@@ -163,8 +162,6 @@ function TestDispatch:test_files_basis_scope_truncates_at_review_files_cap_and_w
             end,
         },
         fs = {
-            normalize = FakeFs.normalize,
-            joinpath = FakeFs.joinpath,
             glob = function()
                 return matched
             end,
@@ -199,20 +196,23 @@ function TestDispatch:test_files_basis_scope_truncates_at_review_files_cap_and_w
     lu.assertEquals(#warnings, 0, "nothing is logged at the bound")
 end
 
--- Negative case: a glob result that is not a safe relative path inside the
--- project root (traversal or leading dash) is refused and never read.
-function TestDispatch:test_files_basis_scope_refuses_out_of_root_and_dash_paths()
-    local FakeFs = require("fake_fs")
+-- Negative case: maki.fs.glob is documented to return absolute paths, and
+-- one that does not resolve inside the project root is refused and never
+-- read. An out-of-root absolute path is refused by the containment check; a
+-- traversal segment is refused by Git.validate_relpath even when its
+-- normalized form would land inside the root, so only that check can catch
+-- it. A leading-dash path cannot reach this guard: maki.fs.glob returns
+-- absolute paths, which never start with a dash. spec/git_spec.lua pins the
+-- leading-dash refusal.
+function TestDispatch:test_files_basis_scope_refuses_out_of_root_paths()
     local reads = {}
     _G.maki = {
         log = {
             warn = function() end,
         },
         fs = {
-            normalize = FakeFs.normalize,
-            joinpath = FakeFs.joinpath,
             glob = function()
-                return { "../escape.lua", "-flag.lua", "a.lua" }
+                return { "/tmp/escape.lua", "/tmp/proj/sub/../escape.lua", "/tmp/proj/a.lua" }
             end,
             read = function(path)
                 reads[#reads + 1] = path
@@ -228,8 +228,8 @@ function TestDispatch:test_files_basis_scope_refuses_out_of_root_and_dash_paths(
     lu.assertEquals(snap.files[1].path, "a.lua")
     lu.assertEquals(#reads, 1, "refused paths are never read")
     lu.assertEquals(#snap.warnings, 2, "each refused path is announced")
-    lu.assertStrContains(snap.warnings[1], "refused out-of-root path: ../escape.lua")
-    lu.assertStrContains(snap.warnings[2], "refused out-of-root path: -flag.lua")
+    lu.assertStrContains(snap.warnings[1], "refused out-of-root path: /tmp/escape.lua")
+    lu.assertStrContains(snap.warnings[2], "refused out-of-root path: /tmp/proj/sub/../escape.lua")
 end
 
 -- Negative case: an empty files list and a glob that matches nothing refuse
@@ -244,12 +244,6 @@ function TestDispatch:test_files_basis_scope_refuses_empty_and_unmatched_scopes(
             warn = function() end,
         },
         fs = {
-            normalize = function(path)
-                return path
-            end,
-            joinpath = function(a, b)
-                return a .. "/" .. b
-            end,
             glob = function()
                 return {}
             end,
@@ -755,8 +749,9 @@ function TestDispatch:test_running_for_session_counts_running_targets_and_collec
 end
 
 -- The host-bound helpers (owned_task, message_task, request_compact) must
--- degrade to "delivered nothing", never raise, on a hostless (spec)
--- environment or a host that lacks the APIs.
+-- degrade to "delivered nothing", never raise, when no host global is set.
+-- TestDispatch:test_host_helper_guards_degrade_on_a_partial_host covers a
+-- partial host.
 function TestDispatch:test_host_helper_guards_are_all_false_without_a_host()
     lu.assertEquals(_G.maki, nil, "precondition: no host global is set")
     local ok, err = pcall(function()
@@ -774,6 +769,118 @@ function TestDispatch:test_host_helper_guards_are_all_false_without_a_host()
         lu.assertEquals(Dispatch.request_compact("sess", nil), false)
     end)
     lu.assertTrue(ok, "guards never raise: " .. tostring(err))
+end
+
+-- The same helpers run against a partial host: some APIs are present but
+-- broken or missing. Each guard must fail closed (return false), never
+-- raise. The pcall catches anything the helpers raise; a guard that passes
+-- on the partial host must still return false.
+function TestDispatch:test_host_helper_guards_degrade_on_a_partial_host()
+    lu.assertEquals(Config.compact_specialists, true, "precondition: compact_specialists is on")
+    local ok, err = pcall(function()
+        -- guard rejects: no session table at all
+        _G.maki = { task = {
+            list = function()
+                return {}
+            end,
+        } }
+        lu.assertEquals(Dispatch.message_task("sess", "t-1", "hi"), false, "no session table")
+        lu.assertEquals(Dispatch.request_compact("sess", "t-1"), false, "no session table")
+
+        -- owned_task with a healthy empty list: a false result, no crash
+        lu.assertEquals(Dispatch.owned_task("t-1", "r", "review"), false, "empty task list")
+        -- a non-table list fails the type check; a raising list is contained
+        -- by the pcall
+        _G.maki = { task = {
+            list = function()
+                return 42
+            end,
+        } }
+        lu.assertEquals(Dispatch.owned_task("t-1", "r", "review"), false, "task list is not a table")
+        _G.maki = { task = {
+            list = function()
+                error("boom")
+            end,
+        } }
+        lu.assertEquals(Dispatch.owned_task("t-1", "r", "review"), false, "task list raises")
+        _G.maki = {
+            task = {
+                list = function()
+                    return { { id = "t-1" } }
+                end,
+            },
+        }
+        lu.assertEquals(Dispatch.owned_task("t-1", "r", "review"), false, "the listed task is not ours")
+
+        -- guard passes: a present session whose helpers answer false must
+        -- not crash
+        _G.maki = {
+            task = {
+                list = function()
+                    return {}
+                end,
+            },
+            session = {
+                notify = function()
+                    return false
+                end,
+                request_compact = function()
+                    return false
+                end,
+            },
+        }
+        lu.assertEquals(Dispatch.message_task("sess", "t-1", "hi"), false, "notify answers false")
+        lu.assertEquals(Dispatch.request_compact("sess", "t-1"), false, "request_compact answers false")
+
+        -- guard passes: a raising session helper is contained by the pcall
+        _G.maki = {
+            task = {
+                list = function()
+                    return {}
+                end,
+            },
+            session = {
+                notify = function()
+                    error("boom")
+                end,
+                request_compact = function()
+                    error("boom")
+                end,
+            },
+        }
+        lu.assertEquals(Dispatch.message_task("sess", "t-1", "hi"), false, "notify raises")
+        lu.assertEquals(Dispatch.request_compact("sess", "t-1"), false, "request_compact raises")
+    end)
+    _G.maki = nil
+    lu.assertTrue(ok, "guards never raise on a partial host: " .. tostring(err))
+end
+
+-- The same helpers on a healthy host-shaped stub: the positive paths must
+-- return true (the message is delivered, the compaction is queued, the task
+-- is owned by this plugin), never a false result.
+function TestDispatch:test_host_helper_positive_paths_return_true()
+    local ok, err = pcall(function()
+        _G.maki = {
+            task = {
+                list = function()
+                    return { { id = "t-1", name = "r:review", plugin = "project/init.lua" } }
+                end,
+            },
+            session = {
+                notify = function()
+                    return true
+                end,
+                request_compact = function()
+                    return true
+                end,
+            },
+        }
+        lu.assertEquals(Dispatch.owned_task("t-1", "r", "review"), true, "task listed as ours")
+        lu.assertEquals(Dispatch.message_task("sess", "t-1", "hi"), true, "host reports delivered")
+        lu.assertEquals(Dispatch.request_compact("sess", "t-1"), true, "host reports queued")
+    end)
+    _G.maki = nil
+    lu.assertTrue(ok, "positive paths never raise: " .. tostring(err))
 end
 
 -- Negative case (the failed-discovery contract): a catalog whose
@@ -1093,17 +1200,15 @@ end
 -- and the review reporting footer, driven through the real dispatch tail.
 -- ---------------------------------------------------------------------------
 
--- A minimal documented Maki stub for a files-basis review snapshot: glob
--- returns the matched paths, read returns file contents, and the shared
--- fake_fs helpers supply path normalization and joining.
+-- A minimal stub of the documented Maki contract for a files-basis review
+-- snapshot: glob returns the matched paths as absolute paths and read returns
+-- file contents.
 local function stub_files_review_maki(files)
     return {
         log = {
             warn = function() end,
         },
         fs = {
-            normalize = require("fake_fs").normalize,
-            joinpath = require("fake_fs").joinpath,
             glob = function()
                 return files
             end,
@@ -1148,7 +1253,7 @@ function TestDispatch:test_aggregate_text_completed_review_appends_coverage_then
     local cwd = "/tmp/proj"
     local Report = require("specialist_subagents.report")
     prefill_catalog(cwd, {})
-    _G.maki = stub_files_review_maki({ "a.lua" })
+    _G.maki = stub_files_review_maki({ "/tmp/proj/a.lua" })
     local targets = {
         {
             specialist = "lua-code-reviewer",
@@ -1226,7 +1331,7 @@ function TestDispatch:test_aggregate_text_refused_list_precedes_reporting_footer
     local cwd = "/tmp/proj"
     local Report = require("specialist_subagents.report")
     prefill_catalog(cwd, {})
-    _G.maki = stub_files_review_maki({ "a.lua" })
+    _G.maki = stub_files_review_maki({ "/tmp/proj/a.lua" })
     local targets = {
         {
             specialist = "lua-code-reviewer",
