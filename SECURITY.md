@@ -387,18 +387,19 @@ The CI security surface is the checked-in configuration under `.github/`, the
   pinned to digests.
 - `actions/checkout` runs with `persist-credentials: false`, so the checkout
   does not leave the token in the local git configuration.
-- Repository-controlled lint and test commands are sandboxed. The Markdown and
-  unit-test jobs run under runseal with a read-only filesystem limited to
-  their needs and the network blocked. The StyLua and REUSE jobs run in Docker
-  containers with `--network none`, `--cap-drop=ALL`,
-  `--security-opt no-new-privileges`, and a read-only checkout mount.
-- Setup steps run outside those sandboxes. This exposure is an accepted risk:
-  setup actions are pinned to commit SHAs. Pre-sandbox `run:` steps are
-  repository-controlled and include the submodule fetch, which follows
-  `.gitmodules` and the `external/luaunit` gitlink; on a pull request, the PR
-  controls the checkout, `.gitmodules`, and that gitlink, so it chooses the URL
-  and commit the unsandboxed fetch retrieves. The change rules below keep those
-  changes reviewed.
+- Repository-controlled lint and test commands are sandboxed. The Markdown
+  lint and unit-test commands run under runseal with a read-only filesystem
+  limited to their needs and the network blocked. The unit-test job also runs
+  the submodule fetch under runseal, with write access limited to `.git` and
+  `external/luaunit` and network access filtered to `github.com`. On a pull
+  request, `.gitmodules` and the `external/luaunit` gitlink choose the URL and
+  commit that the fetch retrieves; the change rules below keep those changes
+  reviewed.
+- The StyLua and REUSE jobs run in Docker containers with `--network none`,
+  `--cap-drop=ALL`, `--security-opt no-new-privileges`, and a read-only
+  checkout mount.
+- Setup actions run outside those sandboxes. This exposure is an accepted
+  risk: setup actions are pinned to commit SHAs.
 - Concurrency cancels superseded runs for the same workflow and ref.
 
 ### Change rules
@@ -411,7 +412,7 @@ The CI security surface is the checked-in configuration under `.github/`, the
 - Justify any new token permission.
 - Justify any new or changed pre-sandbox `run:` step. Keep the command minimal
   and run it outside the sandbox only when it cannot run inside it.
-- Justify any change to `.gitmodules` or a submodule gitlink. The pre-sandbox
+- Justify any change to `.gitmodules` or a submodule gitlink. The sandboxed
   submodule fetch retrieves the gitlink target.
 
 ### Non-goals

@@ -10,7 +10,7 @@
 return {
     name = "ci-security-engineer",
     type = "review",
-    description = "Reviews CI and GitHub Actions configuration, .gitmodules, and the external/luaunit submodule gitlink for workflow-trigger, token-permission, script-injection, pinning, secrets, pre-sandbox setup, and PR supply-chain risks.",
+    description = "Reviews CI and GitHub Actions configuration, .gitmodules, and the external/luaunit submodule gitlink for workflow-trigger, token-permission, script-injection, pinning, secrets, setup steps, sandbox policy, and PR supply-chain risks.",
     instructions = "ci-security-engineer.md",
     model = { spec = "synthetic/hf:deepseek-ai/DeepSeek-V4.1-Flash-1214" },
     thinking = "xhigh",

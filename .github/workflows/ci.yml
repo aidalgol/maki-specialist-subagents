@@ -16,8 +16,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Setup steps (checkout, submodule fetch, tool installs) run outside runseal;
-# only the repository-controlled lint and test commands are sandboxed.
+# Checkout and tool-install setup actions run outside runseal. The submodule
+# fetch, Markdown lint, and unit tests run under runseal; StyLua and REUSE run
+# in Docker containers with the network blocked and a read-only checkout.
 jobs:
   stylua:
     name: StyLua
@@ -74,7 +75,21 @@ jobs:
         with:
           persist-credentials: false
       - name: Fetch LuaUnit
-        run: git submodule update --init external/luaunit
+        uses: nolabs-ai/runseal@64a88359c3ed9e53220af539c01aa73e35e96b21 # v0.3.4
+        with:
+          runseal-version: "0.3.4"
+          run: GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git submodule update --init external/luaunit
+          policy: |
+            fs:
+              read:
+                - "."
+              write:
+                - ".git"
+                - "external/luaunit"
+            network:
+              mode: filtered
+              allow:
+                - github.com
       - name: Install Lua
         uses: leafo/gh-actions-lua@32909a2dea0a48c433aec79e7fcd31b4cd55800f # v13.1.0
         with:

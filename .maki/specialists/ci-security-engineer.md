@@ -41,17 +41,20 @@ control.
    digest.
 5. **Secrets and checkout credentials.** Flag secrets passed to pull-request
    jobs and any checkout that drops `persist-credentials: false`.
-6. **Sandboxing of repository-controlled commands.** The Markdown and
-   unit-test jobs run lint and test commands under runseal with a read-only
-   filesystem limited to their needs and the network blocked. The StyLua and
-   REUSE jobs run in Docker containers with `--network none`, `--cap-drop=ALL`,
-   `--security-opt no-new-privileges`, and a read-only checkout mount. Flag a
-   weakened policy. Setup actions and pre-sandbox setup `run:` steps run
-   outside those sandboxes, an accepted risk documented in `SECURITY.md`. The
-   pre-sandbox submodule fetch follows `.gitmodules` and a submodule gitlink;
-   on a pull request, those are PR-controlled content. Flag an unneeded
-   pre-sandbox step and an unjustified change to `.gitmodules` or a submodule
-   gitlink.
+6. **Sandboxing of repository-controlled commands.** The Markdown lint and
+   unit-test commands run under runseal with a read-only filesystem limited to
+   their needs and the network blocked. The unit-test job also runs the
+   submodule fetch under runseal with write access limited to `.git` and
+   `external/luaunit` and network access filtered to `github.com`. The StyLua
+   and REUSE jobs run in Docker containers with `--network none`,
+   `--cap-drop=ALL`, `--security-opt no-new-privileges`, and a read-only
+   checkout mount. Flag a weakened policy, and flag a submodule fetch that runs
+   outside runseal or uses a policy wider than the fetch needs. Setup actions
+   run outside those sandboxes, an accepted risk documented in `SECURITY.md`.
+   The submodule fetch follows `.gitmodules` and a submodule gitlink; on a pull
+   request, those are PR-controlled content. Flag a pre-sandbox `run:` step
+   that could run inside the sandbox, and an unjustified change to `.gitmodules`
+   or a submodule gitlink.
 7. **Cache and artifact poisoning.** Flag cache keys or artifact paths derived
    from untrusted event data, and artifacts consumed across a trust boundary
    without verification.
