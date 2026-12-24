@@ -239,11 +239,12 @@ maki.pack.add({
 To pass options to the plugin, extend this call with a custom `load`
 function; see [Configuration](#configuration).
 
-This repository itself also uses the plugin: four specialists under `.maki/`.
+This repository itself also uses the plugin: five specialists under `.maki/`.
 
 - `lua-code-reviewer`
 - `technical-writer`
 - `security-engineer`
+- `ci-security-engineer`
 - `test-engineer`
 
 ## Bundled skill

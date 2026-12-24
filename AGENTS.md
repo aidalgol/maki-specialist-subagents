@@ -8,7 +8,7 @@ SPDX-License-Identifier: MIT
 
 Maki plugin providing specialist subagents with harness-enforced delegation
 workflows (see `README.md` for details). This repository uses the plugin itself.
-The four specialists under `.maki/` are dispatched against changes made here.
+The five specialists under `.maki/` are dispatched against changes made here.
 
 ## Before finishing
 
@@ -29,6 +29,9 @@ review. Every review dispatch runs a fresh specialist session.
   declarations, maki API use, code duplication (`lua/**/*.lua`, `spec/**/*.lua`).
 - `security-engineer` — the plugin's privileged surface: trust boundaries,
   permission grants, argv/path/state injection, budgets.
+- `ci-security-engineer` — CI and GitHub Actions: workflow triggers, token
+  permissions, script injection, action/image pinning, secrets exposure, and PR
+  supply-chain risks (`.github/**`).
 - `technical-writer` — prose against the red-hat technical writing style
   (`**/*.md`, `**/*.lua`, `**/*.bats`, `**/*.bash`, `justfile`, `**/*.toml`).
 - `test-engineer` — authors the LuaUnit specs in `spec/`; delegate test-writing
