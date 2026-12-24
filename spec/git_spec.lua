@@ -55,6 +55,13 @@ function TestGit:test_glob_match_regex_metacharacters_in_patterns_are_literal()
     lu.assertEquals(Git.glob_match("a(b).lua", "aab).lua"), false)
 end
 
+function TestGit:test_glob_match_dot_is_literal()
+    lu.assertEquals(Git.glob_match(".github/**", "xgithub/foo"), false)
+    lu.assertTrue(Git.glob_match(".github/**", ".github/workflows/ci.yml"))
+    lu.assertTrue(Git.glob_match("a.lua", "a.lua"))
+    lu.assertEquals(Git.glob_match("a.lua", "axlua"), false)
+end
+
 function TestGit:test_validate_relpath_traversal_dashes_backslashes()
     lu.assertEquals(Git.validate_relpath("lua/a.lua"), "lua/a.lua")
     lu.assertEquals(Git.validate_relpath("./lua/a.lua"), "lua/a.lua")
@@ -91,15 +98,49 @@ function TestGit:test_filter_by_globs_nil_keeps_everything()
     lu.assertEquals(Git.filter_by_globs({ "a.lua", "b.md" }, { "**/*.lua" }), { "a.lua" })
 end
 
-function TestGit:test_suggest_for_path_first_catalog_hint_that_matches()
+function TestGit:test_suggest_for_path_returns_all_matching_specialists_sorted()
+    local catalog = {
+        ["technical-writer"] = { name = "technical-writer", review = { files = { "**/*.md" } } },
+        ["ci-security-engineer"] = { name = "ci-security-engineer", review = { files = { ".github/**" } } },
+    }
+    local expected = {
+        { specialist = "ci-security-engineer", glob = ".github/**" },
+        { specialist = "technical-writer", glob = "**/*.md" },
+    }
+    lu.assertEquals(Git.suggest_for_path(catalog, ".github/PULL_REQUEST_TEMPLATE.md"), expected)
+    local reversed = {
+        ["ci-security-engineer"] = catalog["ci-security-engineer"],
+        ["technical-writer"] = catalog["technical-writer"],
+    }
+    lu.assertEquals(
+        Git.suggest_for_path(reversed, ".github/PULL_REQUEST_TEMPLATE.md"),
+        expected,
+        "insertion order does not change the sorted result"
+    )
+end
+
+function TestGit:test_suggest_for_path_no_match_returns_empty_list()
     local catalog = {
         ["lua-code-reviewer"] = { name = "lua-code-reviewer", review = { files = { "lua/**/*.lua" } } },
         ["technical-writer"] = { name = "technical-writer", review = { files = { "**/*.md" } } },
     }
-    local s = Git.suggest_for_path(catalog, "lua/x.lua")
-    lu.assertTrue(s ~= nil)
-    lu.assertEquals(s.specialist, "lua-code-reviewer")
-    lu.assertEquals(Git.suggest_for_path(catalog, "x.unknown"), nil)
+    lu.assertEquals(Git.suggest_for_path(catalog, "x.unknown"), {})
+end
+
+function TestGit:test_suggest_for_path_one_candidate_per_specialist()
+    local catalog = {
+        ["technical-writer"] = {
+            name = "technical-writer",
+            review = { files = { "docs/**", "**/*.md", "README.md" } },
+        },
+    }
+    lu.assertEquals(Git.suggest_for_path(catalog, "docs/guide.md"), {
+        { specialist = "technical-writer", glob = "docs/**" },
+    })
+end
+
+function TestGit:test_suggest_for_path_handles_missing_catalog()
+    lu.assertEquals(Git.suggest_for_path(nil, "a.lua"), {})
 end
 
 return TestGit

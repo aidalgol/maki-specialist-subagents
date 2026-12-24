@@ -1368,4 +1368,34 @@ function TestDispatch:test_aggregate_text_refused_list_precedes_reporting_footer
     lu.assertTrue(footer_pos > refused_pos, "footer follows the refused block")
 end
 
+-- The coverage audit passes suggested reviewers to the report renderer under
+-- the `suggestions` field, so an uncovered path with a catalog match renders
+-- its bracket in the aggregate.
+function TestDispatch:test_aggregate_text_uncovered_path_renders_catalog_suggestions()
+    local cwd = "/tmp/proj"
+    prefill_catalog(cwd, {
+        ["technical-writer"] = {
+            name = "technical-writer",
+            review = { files = { "**/*.md" } },
+        },
+    })
+    _G.maki = stub_files_review_maki({ "/tmp/proj/a.lua", "/tmp/proj/notes.md" })
+    local targets = {
+        {
+            specialist = "lua-code-reviewer",
+            kind = "review",
+            brief = "review a.lua",
+            scope = { basis = "files", files = { "*" } },
+            claims = {},
+        },
+    }
+    local results = { completed_review_result("lua-code-reviewer", { "a.lua" }) }
+
+    local text = Dispatch._aggregate_text(cwd, targets, results)
+
+    lu.assertStrContains(text, "notes.md")
+    lu.assertStrContains(text, "UNCOVERED")
+    lu.assertStrContains(text, "[suggested: technical-writer matches **/*.md]")
+end
+
 return TestDispatch

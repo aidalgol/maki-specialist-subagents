@@ -10,7 +10,8 @@ SPDX-License-Identifier: MIT
 
 This document is the canonical reference for the specialist-subagents plugin's
 permissions, trust model, security controls, and accepted risks. It describes
-what the implementation enforces and where enforcement stops.
+what the implementation enforces and where enforcement stops. It also records
+the CI security baseline for this repository.
 
 ## Security objectives and non-goals
 
@@ -364,10 +365,75 @@ Queues a requested compaction on the specialist after `action = "message"`.
 It never targets the parent chat session. Disabling it does not disable the
 permission relay or compaction defer.
 
+## CI security
+
+This section is the baseline for the repository's checked-in CI configuration.
+The `ci-security-engineer` specialist reviews changes against it.
+
+### Scope
+
+The CI security surface is the checked-in configuration under `.github/`, the
+`.gitmodules` file, and the `external/luaunit` submodule gitlink. Today that is
+`.github/workflows/ci.yml`, `.gitmodules`, and `external/luaunit`.
+
+### Current controls
+
+- The workflow triggers on `push` to `main` and on `pull_request`. It does not
+  use `pull_request_target` or `workflow_run`, so pull-request jobs run without
+  write tokens or secrets.
+- `permissions: contents: read` limits the workflow token to read access.
+- No secrets are passed to pull-request jobs.
+- Third-party actions are pinned to full commit SHAs, and container images are
+  pinned to digests.
+- `actions/checkout` runs with `persist-credentials: false`, so the checkout
+  does not leave the token in the local git configuration.
+- Repository-controlled lint and test commands are sandboxed. The Markdown
+  lint and unit-test commands run under runseal with a read-only filesystem
+  limited to their needs and the network blocked. The unit-test job also runs
+  the submodule fetch under runseal, with write access limited to `.git` and
+  `external/luaunit` and network access filtered to `github.com`. On a pull
+  request, `.gitmodules` and the `external/luaunit` gitlink choose the URL and
+  commit that the fetch retrieves; the change rules below keep those changes
+  reviewed.
+- The StyLua and REUSE jobs run in Docker containers with `--network none`,
+  `--cap-drop=ALL`, `--security-opt no-new-privileges`, and a read-only
+  checkout mount.
+- Setup actions run outside those sandboxes. This exposure is an accepted
+  risk: setup actions are pinned to commit SHAs.
+- Concurrency cancels superseded runs for the same workflow and ref.
+
+### Change rules
+
+- Do not interpolate untrusted `${{ ... }}` event data directly into `run:`
+  scripts. Pass it through an environment variable instead.
+- Do not add a `pull_request_target` or `workflow_run` path that checks out and
+  executes PR-head code with write tokens or secrets.
+- Pin new actions to full commit SHAs and new images to digests.
+- Justify any new token permission.
+- Justify any new or changed pre-sandbox `run:` step. Keep the command minimal
+  and run it outside the sandbox only when it cannot run inside it.
+- Justify any change to `.gitmodules` or a submodule gitlink. The sandboxed
+  submodule fetch retrieves the gitlink target.
+
+### Non-goals
+
+The CI review covers checked-in configuration only. It does not verify
+GitHub-side settings:
+
+- Branch protection, required reviews, or required status checks.
+- Environment protection rules or secret scoping.
+- The repository's allowed-actions policy.
+
+Those settings need a manual or `gh api` audit. Self-hosted runner hardening is
+out of scope while the workflow uses GitHub-hosted runners. Reviewing the code a
+pull request changes belongs to the area specialists, not the CI specialist.
+
 ## Contributor rules
 
 - A grant or privileged-operation change must update `SECURITY.md`,
   `plugin.toml`, and the relevant specialist review instructions together.
+- A CI security-control change must update `SECURITY.md` and the CI specialist
+  instructions together.
 - Security controls need negative tests, including traversal, leading-dash
   argv, claim overlap, and unparsable verdicts.
 - Keep user-facing permission instructions in `README.md` and the security

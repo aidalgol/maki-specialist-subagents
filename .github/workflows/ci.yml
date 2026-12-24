@@ -16,6 +16,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Checkout and tool-install setup actions run outside runseal. The submodule
+# fetch, Markdown lint, and unit tests run under runseal; StyLua and REUSE run
+# in Docker containers with the network blocked and a read-only checkout.
 jobs:
   stylua:
     name: StyLua
@@ -34,11 +37,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check Markdown
+      - name: Install rumdl
+        id: rumdl
         uses: rvben/rumdl@237760b9734bb27a55594226f9a5aa91eeb33d90 # v0.4.2
         with:
-          command: check
-          path: .
+          install-only: true
+          version: "0.4.4"
+      - name: Check Markdown
+        uses: nolabs-ai/runseal@64a88359c3ed9e53220af539c01aa73e35e96b21 # v0.3.4
+        with:
+          runseal-version: "0.3.4"
+          run: rumdl check . --output-format full
+          policy: |
+            fs:
+              read:
+                - "."
+                - "${{ runner.temp }}/rumdl-bin"
+              write: []
+            network:
+              mode: blocked
 
   reuse:
     name: REUSE
@@ -58,10 +75,35 @@ jobs:
         with:
           persist-credentials: false
       - name: Fetch LuaUnit
-        run: git submodule update --init external/luaunit
+        uses: nolabs-ai/runseal@64a88359c3ed9e53220af539c01aa73e35e96b21 # v0.3.4
+        with:
+          runseal-version: "0.3.4"
+          run: GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git submodule update --init external/luaunit
+          policy: |
+            fs:
+              read:
+                - "."
+              write:
+                - ".git"
+                - "external/luaunit"
+            network:
+              mode: filtered
+              allow:
+                - github.com
       - name: Install Lua
         uses: leafo/gh-actions-lua@32909a2dea0a48c433aec79e7fcd31b4cd55800f # v13.1.0
         with:
           luaVersion: "5.5.1"
       - name: Run unit tests
-        run: lua spec/run.lua
+        uses: nolabs-ai/runseal@64a88359c3ed9e53220af539c01aa73e35e96b21 # v0.3.4
+        with:
+          runseal-version: "0.3.4"
+          run: lua spec/run.lua
+          # nono runs in the workspace root, so "." allows only the workspace.
+          policy: |
+            fs:
+              read:
+                - "."
+              write: []
+            network:
+              mode: blocked

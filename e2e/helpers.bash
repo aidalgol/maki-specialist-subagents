@@ -54,8 +54,9 @@ e2e_setup() {
 # A minimal "hello world" git repository: one committed source file plus a
 # small working-tree change, so reviews have a diff. The plugin core is
 # vendored into the fixture's .maki/ (that core is the code under test), and
-# the fixture specialists are written fresh rather than copied from the real
-# four. Pass "strict_claims" to start the plugin with strict_claims = true.
+# the fixture specialists are written fresh rather than copied from the
+# repository's own specialists. Pass "strict_claims" to start the plugin with
+# strict_claims = true.
 build_fixture() {
     rm -rf "$FIXTURE"
     mkdir -p "$FIXTURE/src"

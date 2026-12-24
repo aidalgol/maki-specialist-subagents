@@ -77,7 +77,8 @@ function M.validate_relpath(raw)
 end
 
 -- Glob matching for scope filters, claims, and review.files hints.
--- `**` crosses directory separators, `*` and `?` do not.
+-- `**` crosses directory separators, `*` and `?` do not. All characters
+-- except `*`, `?`, and `**` match literally.
 function M.glob_match(pattern, path)
     if type(pattern) ~= "string" or type(path) ~= "string" then
         return false
@@ -99,7 +100,7 @@ function M.glob_match(pattern, path)
             out[#out + 1] = "[^/]"
             i = i + 1
         else
-            out[#out + 1] = c:match("^[%w_%. ]$") and c or ("%" .. c)
+            out[#out + 1] = c:match("^[%w_ ]$") and c or ("%" .. c)
             i = i + 1
         end
     end
@@ -126,21 +127,32 @@ function M.filter_by_globs(paths, globs)
     return out
 end
 
--- First catalog glob (from `review.files`) matching a path, for UNCOVERED
--- suggestions; nil when none of the catalog's hints apply.
+-- Every catalog specialist whose `review.files` hints match `path`, as a
+-- list of { specialist, glob } entries sorted by specialist name; each
+-- specialist contributes its first matching glob at most once. Returns an
+-- empty list when no hint matches. Catalog entries are validated registry
+-- definitions, so `name` and `review.files` are present.
 function M.suggest_for_path(catalog, path)
-    local best
-    for _, spec in pairs(catalog or {}) do
+    local matches = {}
+    for key, spec in pairs(catalog or {}) do
         for _, g in ipairs(spec.review.files or {}) do
             if M.glob_match(g, path) then
-                if not best then
-                    best = { specialist = spec.name, glob = g }
-                end
+                matches[#matches + 1] = { key = key, specialist = spec.name, glob = g }
                 break
             end
         end
     end
-    return best
+    table.sort(matches, function(a, b)
+        if a.specialist ~= b.specialist then
+            return a.specialist < b.specialist
+        end
+        return a.key < b.key
+    end)
+    local out = {}
+    for _, m in ipairs(matches) do
+        out[#out + 1] = { specialist = m.specialist, glob = m.glob }
+    end
+    return out
 end
 
 -- ---------------------------------------------------------------------------

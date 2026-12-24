@@ -459,7 +459,13 @@ function TestReport:test_format_coverage_table_and_uncovered_suggestions()
     local text = Report.format_coverage({
         { path = "a.scss", specialist = "scss-reviewer", verdict = "approve" },
     }, {
-        { path = "src/x.lua", suggestion = { specialist = "lua-code-reviewer", glob = "lua/**/*.lua" } },
+        {
+            path = "src/x.lua",
+            suggestions = {
+                { specialist = "ci-security-engineer", glob = ".github/**" },
+                { specialist = "technical-writer", glob = "**/*.md" },
+            },
+        },
     })
     lu.assertStrContains(text, "Review coverage:")
     lu.assertStrContains(text, "a.scss")
@@ -467,7 +473,23 @@ function TestReport:test_format_coverage_table_and_uncovered_suggestions()
     lu.assertNotStrContains(text, "CACHED")
     lu.assertStrContains(text, "UNCOVERED")
     lu.assertStrContains(text, "src/x.lua")
-    lu.assertStrContains(text, "suggested: lua-code-reviewer")
+    lu.assertStrContains(
+        text,
+        "  [suggested: ci-security-engineer matches .github/**, technical-writer matches **/*.md]"
+    )
+end
+
+-- An uncovered row with no candidates, or an empty candidate list, renders no
+-- suggested bracket.
+function TestReport:test_format_coverage_uncovered_without_suggestions_omits_bracket()
+    local text = Report.format_coverage(nil, {
+        { path = "src/y.lua", suggestions = {} },
+        { path = "src/z.lua" },
+    })
+    lu.assertStrContains(text, "src/y.lua")
+    lu.assertStrContains(text, "src/z.lua")
+    lu.assertNotStrContains(text, "suggested:")
+    lu.assertNotStrContains(text, "[")
 end
 
 function TestReport:test_format_coverage_empty_input_is_empty()
