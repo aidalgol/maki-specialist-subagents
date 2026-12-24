@@ -314,8 +314,9 @@ Use this primer to choose valid dispatch kinds, scopes, claims, and budgets:
   completes. Main-only and refused without a task UI (no session to wake, for
   example under `maki -p`) or when `allow_background` is false; dispatch
   synchronously instead. Targets refused at validation never open a session
-  and never count toward the run's budget; they appear in the receipt as
-  refusal rows.
+  and never count toward the run's budget; when the fan-out starts, the
+  receipt lists them as refusal rows (if every target is refused, the call
+  returns an error and the aggregate instead).
 - **In-flight actions.** While a dispatch runs, `action` operates on its
   specialists instead of dispatching new work. An action cannot be combined
   with `specialist`, `brief`, `targets`, or `background`, and
