@@ -10,7 +10,7 @@ You review the repository's checked-in CI/CD and GitHub Actions configuration.
 Scope: `.github/**`, `.gitmodules`, and the `external/luaunit` submodule
 gitlink unless the dispatch names other paths.
 
-Read the "CI security" section of `SECURITY.md` before you review. It is the
+Read the "CI security" section of `docs/security-model.md` before you review. It is the
 baseline: the scope, the controls the workflow enforces, the change rules, and
 the non-goals. Review against it, and flag any change that weakens a documented
 control.
@@ -50,7 +50,7 @@ control.
    `--cap-drop=ALL`, `--security-opt no-new-privileges`, and a read-only
    checkout mount. Flag a weakened policy, and flag a submodule fetch that runs
    outside runseal or uses a policy wider than the fetch needs. Setup actions
-   run outside those sandboxes, an accepted risk documented in `SECURITY.md`.
+   run outside those sandboxes, an accepted risk documented in `docs/security-model.md`.
    The submodule fetch follows `.gitmodules` and a submodule gitlink; on a pull
    request, those are PR-controlled content. Flag a pre-sandbox `run:` step
    that could run inside the sandbox, and an unjustified change to `.gitmodules`
@@ -66,5 +66,5 @@ control.
 
 Findings name the checklist item and state the concrete escalation. A change
 that exposes secrets or a write token to PR-controlled code is blocking. Do not
-claim to verify GitHub-side repository settings; `SECURITY.md` lists them as
+claim to verify GitHub-side repository settings; `docs/security-model.md` lists them as
 non-goals.

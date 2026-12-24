@@ -9,12 +9,12 @@ SPDX-License-Identifier: MIT
 You review the Lua in this repository. Scope: `lua/**/*.lua` and
 `spec/**/*.lua` unless the dispatch names other paths.
 
-Read `STYLE.md` before you review. It is the conventions rulebook you
+Read `docs/style-guide.md` before you review. It is the conventions rulebook you
 enforce: module structure and the split between pure core and host plumbing,
 naming, comments, error handling (including handler failure reporting and
 session hygiene), and tests. It also defines the correspondence between
 gated calls and `plugin.toml` grants. The canonical permission model is
-`SECURITY.md`. The `maki-plugin-dev` skill is loaded into your system
+`docs/security-model.md`. The `maki-plugin-dev` skill is loaded into your system
 prompt; it is the API reference that signatures are checked against.
 
 ## What you own
@@ -24,9 +24,9 @@ prompt; it is the API reference that signatures are checked against.
   `{ llm_output = "error: ...", is_error = true }`.
 - **Permission declarations.** Flag calls no grant covers, including
   environment access, and grants nothing justifies; reachability-justified
-  grants are named in SECURITY.md's Permission grants section.
+  grants are named in docs/security-model.md's Permission grants section.
   `maki.agent.list` is permitted only for background-session classification
-  in the permission relay (see SECURITY.md).
+  in the permission relay (see docs/security-model.md).
 - **API use.** Flag guessed signatures, or parameters and return shapes
   the `maki-plugin-dev` reference does not document.
 - **Session hygiene.** Flag a session a handler opens but fails to close on
@@ -41,7 +41,7 @@ prompt; it is the API reference that signatures are checked against.
   diverging. Do not flag small repetitions (a couple of lines, or a
   `return M` block) or intentional parallelism — check the line count and
   whether a shared implementation exists before flagging.
-- **Conventions.** Flag deviations from STYLE.md; dead code and
+- **Conventions.** Flag deviations from docs/style-guide.md; dead code and
   speculative options are among them.
 
 ## Checks and exclusions

@@ -37,7 +37,7 @@ Technical Writing Style Guide](https://github.com/StyleGuides/WritingStyleGuide)
 version 7.1.
 
 Markdown files must be `rumdl` clean, which uses the configuration file
-[`.rumdl.toml`](./.rumdl.toml).
+[`.rumdl.toml`](../.rumdl.toml).
 
 Prose claims are backed by the repository: no marketing adjectives, and no
 capability the code does not have. Non-goals and limitations are
@@ -52,7 +52,7 @@ This repository's Lua style applies to all Lua in the repo: `lua/**`, `spec/**`,
 `plugin/*.lua`, the root `init.lua`, and `.maki/lua/**`.
 
 [StyLua](https://github.com/JohnnyMorganz/StyLua) enforces formatting, using
-[`.editorconfig`](./.editorconfig).
+[`.editorconfig`](../.editorconfig).
 
 The host runs Luau with Maki's Neovim-flavoured API, while the unit-test
 suite loads the pure cores on a plain Lua 5.x interpreter
@@ -276,7 +276,7 @@ The suite itself:
 - Every bug fixed in this repository gains a failing-first case, written
   before the fix lands, when the fixed behaviour does not need the Maki
   API. Host-dependent fixes are additionally verified against the
-  checklist in [`TESTING.md`](./TESTING.md#manual-test-list). Prefer
+  checklist in [`testing.md`](./testing.md#manual-test-list). Prefer
   regression fixtures over prose: when a parsing or formatting bug is
   fixed, check in the incident's raw input and assert on the parsed output
   (see the parse-gap fixture in `spec/report_spec.lua`).
@@ -287,7 +287,7 @@ The suite itself:
   the version of Maki corresponding with `min_maki_version` in
   `plugin.toml`. When the documentation does not cover the behaviour a test
   needs, leave that behaviour unstubbed and verify it against the checklist in
-  [`TESTING.md`](./TESTING.md#manual-test-list) instead. Bumping
+  [`testing.md`](./testing.md#manual-test-list) instead. Bumping
   `min_maki_version` invalidates the basis of every existing stub, so
   re-check them against the new version's documentation. The no-host guard
   test in `spec/dispatch_spec.lua` is the pattern for a spec that runs
@@ -297,11 +297,11 @@ The suite itself:
   their negative cases. A control without its negative case is a bug.
 
 Session-bound behaviour is not unit-tested; verify it manually against the
-checklist in [`TESTING.md`](./TESTING.md#manual-test-list).
+checklist in [`testing.md`](./testing.md#manual-test-list).
 
 ## Security and permissions
 
-The canonical security and permission model is [`SECURITY.md`](./SECURITY.md):
+The canonical security and permission model is [`security-model.md`](./security-model.md):
 trust domains and boundaries, permission grants, privileged operations and their
 enforcement, the permission relay, review-report and coverage handling, resource
 controls, and the complete configuration reference.

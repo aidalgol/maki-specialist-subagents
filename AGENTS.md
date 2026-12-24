@@ -54,8 +54,8 @@ requirements:
 
 ## Conventions
 
-- Follow [`STYLE.md`](./STYLE.md) for code and prose conventions and
-  [`SECURITY.md`](./SECURITY.md) for the permission and security model;
+- Follow [`style-guide.md`](./docs/style-guide.md) for code and prose conventions and
+  [`security-model.md`](./docs/security-model.md) for the permission and security model;
   `just format` and `just lint` enforce the parts that the toolchain can
   check.
 - Use the `git-commit-messages` and `humanizer` skills when writing commit
@@ -69,4 +69,4 @@ requirements:
   writing-style skill is symlinked in via `.agents/`.
 - An agent writing a `maki` stub must NEVER read the Maki source; a stub is
   based on documented behaviour only (see the stubbing rule in the
-  Tests section of `STYLE.md`).
+  Tests section of `docs/style-guide.md`).

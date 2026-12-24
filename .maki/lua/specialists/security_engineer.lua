@@ -13,7 +13,7 @@ return {
     thinking = "xhigh",
     review = {
         files = {
-            "SECURITY.md",
+            "docs/security-model.md",
             "lua/**/*.lua",
             "spec/**/*.lua",
             "plugin.toml",

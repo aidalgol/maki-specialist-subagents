@@ -13,7 +13,7 @@
 -- maki.pack.add a custom `load` function, which runs as the package owner and
 -- can require this module.
 --
--- Limits are enforced in code, never in prompt text. SECURITY.md documents
+-- Limits are enforced in code, never in prompt text. docs/security-model.md documents
 -- each option's purpose, security role, and operational trade-offs.
 
 local M = {

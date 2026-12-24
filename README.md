@@ -216,7 +216,7 @@ project's normal permission rules.
 
 Set `permission_relay = false` in `setup()` to remove the background relay.
 Synchronous specialists still use Maki's built-in prompt; background specialist
-prompts are denied. See [SECURITY.md](./SECURITY.md) for the full security and
+prompts are denied. See [security-model.md](./docs/security-model.md) for the full security and
 permission model.
 
 ## Installing the plugin
@@ -297,7 +297,7 @@ pack. The plugin also skips `maki.api.register_options`: that API and the
 `plugins.<name>` config table are for bundled plugins, and Maki rejects the
 table for any other plugin, failing startup.
 
-See [Configuration parameters](./SECURITY.md#configuration-parameters) for every
+See [Configuration parameters](./docs/security-model.md#configuration-parameters) for every
 option, its default, and its enforcement behaviour.
 
 ### Pack install

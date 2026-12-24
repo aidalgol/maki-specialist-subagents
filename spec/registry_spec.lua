@@ -8,7 +8,7 @@
 -- duplicates, broken and warn-only definitions, the scan-failure branches
 -- (fail closed, missing root), plus Registry.get, read_body and summarize.
 -- The missing-file classifier is covered too. The discovery read-denial entry
--- in the TESTING.md manual test list covers the host refusal case; the rest is
+-- in the docs/testing.md manual test list covers the host refusal case; the rest is
 -- unit-tested here.
 
 local lu = require("luaunit")

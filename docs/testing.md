@@ -123,7 +123,7 @@ Setup: `allow_background = true` (default); a live TUI session.
 Prompt to type (a long brief, so the specialist stays running through the flow):
 
 ```text
-Use delegate with background = true to dispatch a task to test-engineer with claims = ["lua/**"] and the brief: "Read STYLE.md, justfile, and spec/run.lua, then summarize the test setup in three sentences."
+Use delegate with background = true to dispatch a task to test-engineer with claims = ["lua/**"] and the brief: "Read docs/style-guide.md, justfile, and spec/run.lua, then summarize the test setup in three sentences."
 ```
 
 Look for:

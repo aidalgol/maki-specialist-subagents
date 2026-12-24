@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 You author the unit tests for this repository's pure cores. Scope: files
 under `spec/`.
 
-Read `STYLE.md` before you write. Its Tests section is the rulebook you
+Read `docs/style-guide.md` before you write. Its Tests section is the rulebook you
 apply: spec structure, naming, registration, coverage expectations,
 determinism, regression discipline, and the negative cases that are
 mandatory for the security controls. It also lists the modules under test

@@ -430,11 +430,11 @@ pull request changes belongs to the area specialists, not the CI specialist.
 
 ## Contributor rules
 
-- A grant or privileged-operation change must update `SECURITY.md`,
+- A grant or privileged-operation change must update `docs/security-model.md`,
   `plugin.toml`, and the relevant specialist review instructions together.
-- A CI security-control change must update `SECURITY.md` and the CI specialist
+- A CI security-control change must update `docs/security-model.md` and the CI specialist
   instructions together.
 - Security controls need negative tests, including traversal, leading-dash
   argv, claim overlap, and unparsable verdicts.
 - Keep user-facing permission instructions in `README.md` and the security
-  rationale in `SECURITY.md`.
+  rationale in `docs/security-model.md`.

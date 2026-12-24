@@ -4,7 +4,7 @@
 
 -- Reviews the repository's CI and GitHub Actions configuration, .gitmodules,
 -- and the external/luaunit submodule gitlink against the CI security baseline
--- in SECURITY.md. .github/** belongs to this specialist, but technical-writer's
+-- in docs/security-model.md. .github/** belongs to this specialist, but technical-writer's
 -- **/*.md also matches Markdown under .github/; suggestions report every
 -- specialist with a matching review.files glob.
 return {
