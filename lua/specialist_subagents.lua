@@ -98,7 +98,7 @@ local DELEGATE_SCHEMA = {
         kind = {
             type = "string",
             enum = { "review", "task", "consult" },
-            description = 'Dispatch envelope. Defaults to the specialist\'s type. kind = "review" invokes an implementation specialist in review mode. kind = "consult" asks a specialist for advice/judgement: no review contract, nothing recorded, the answer comes back as the report (main-only).',
+            description = 'Dispatch envelope. Defaults to "review" for review-type specialists and "task" for implementation-type specialists. Review-type accepts only kind = "review" or "consult"; implementation-type accepts "task", "review", or "consult". kind = "review" invokes an implementation specialist in review mode. kind = "consult" asks a specialist for advice/judgement: no review contract, nothing recorded, the answer comes back as the report (main-only).',
         },
         scope = {
             type = "object",

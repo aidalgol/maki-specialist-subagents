@@ -180,9 +180,9 @@ The controls that preserve orchestration authority are:
 - Sessions are spec-driven. `mcp` defaults to false and is enabled only when
   the specialist definition sets it. Model and thinking clamps pass through to
   the session.
-- Review and implementation tool sets differ. Review sessions receive read
-  tools plus `bash` and web tools. Their broad command access relies on Maki
-  permissions, not plugin command vetting.
+- Review/consult and task tool sets differ. Review and consult sessions
+  receive read tools plus `bash` and web tools. Their broad command access
+  relies on Maki permissions, not plugin command vetting.
 - Dispatch handlers close sessions and release bookkeeping on success, error,
   and cancellation. This includes the session, relay attribution, concurrency
   slot, claim rows, and running-dispatch registry entries.

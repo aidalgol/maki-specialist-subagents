@@ -369,6 +369,70 @@ function TestReport:test_summary_markdown_stripped()
     lu.assertEquals(Report.parse_summary("**SUMMARY:** **bold** claim"), "bold claim")
 end
 
+-- A non-empty inline SUMMARY: value keeps collecting continuation lines
+-- until a blank line or section marker, joining them with spaces. This keeps
+-- out-of-scope notes that follow the inline summary visible to the
+-- orchestrator.
+function TestReport:test_summary_inline_value_captures_continuation_until_findings_marker()
+    local text = table.concat({
+        "SUMMARY: all good",
+        "Out of scope: update docs/foo.md; owned by another specialist.",
+        "FINDINGS:",
+    }, "\n")
+    lu.assertEquals(
+        Report.parse_summary(text),
+        "all good Out of scope: update docs/foo.md; owned by another specialist."
+    )
+end
+
+function TestReport:test_summary_inline_continuation_stops_at_blank_line()
+    local text = table.concat({
+        "SUMMARY: all good",
+        "more detail",
+        "",
+        "FINDINGS:",
+    }, "\n")
+    lu.assertEquals(Report.parse_summary(text), "all good more detail")
+end
+
+function TestReport:test_summary_inline_continuation_stops_at_section_markers()
+    for _, marker in ipairs({ "FINDINGS:", "VERDICT: approve", "### Findings" }) do
+        local text = table.concat({
+            "SUMMARY: all good",
+            "more detail",
+            marker,
+            "dropped",
+        }, "\n")
+        lu.assertEquals(Report.parse_summary(text), "all good more detail", "stops at: " .. marker)
+    end
+end
+
+function TestReport:test_summary_inline_single_line_preserved_before_section_marker()
+    lu.assertEquals(Report.parse_summary("SUMMARY: all good\nFINDINGS:\n1. x"), "all good")
+    lu.assertEquals(Report.parse_summary("SUMMARY: all good\nVERDICT: approve"), "all good")
+end
+
+function TestReport:test_summary_inline_continuation_remains_visible_through_format_target()
+    local p = Report.parse_review(table.concat({
+        "SUMMARY: all good",
+        "Out of scope: update docs/foo.md; owned by another specialist.",
+        "FINDINGS:",
+        "VERDICT: approve",
+    }, "\n"))
+    lu.assertEquals(p.summary, "all good Out of scope: update docs/foo.md; owned by another specialist.")
+    local text = Report.format_target({
+        specialist = "r",
+        kind = "review",
+        status = "done",
+        verdict = p.verdict,
+        findings = p.findings,
+        summary = p.summary,
+        scope_files = {},
+        warnings = {},
+    })
+    lu.assertStrContains(text, "Summary: all good Out of scope: update docs/foo.md; owned by another specialist.")
+end
+
 function TestReport:test_summary_absent()
     lu.assertEquals(Report.parse_summary("nothing"), nil)
 end

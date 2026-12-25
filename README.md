@@ -127,7 +127,7 @@ return {
 
   -- Optional.
   -- `only` and `except` are mutually exclusive.
-  -- Defaults differ depending on the value of `type`. See below.
+  -- Defaults depend on the dispatch kind. See below.
   tools = {
     -- Explicitly specify tools available to this specialist.
     only = { "read", "index", "grep", "glob", "list", "bash" }
@@ -174,9 +174,10 @@ specialist dispatch in every project.
 
 ### Tool defaults
 
-The default tool set depends on the dispatch kind. A specialist's `type` selects
-the default kind: `review` for `type = "review"`, and `task` for
-`type = "implementation"`.
+The default tool set depends on the dispatch kind. A specialist's `type`
+selects the default kind and constrains the valid kinds: `type = "review"`
+accepts `review` (default) and `consult`, never `task`;
+`type = "implementation"` accepts `task` (default), `review`, and `consult`.
 
 - **Review and consult invocations** get `read`, `index`, `grep`, `glob`, `list`,
   `bash`, `webfetch`, and `websearch`. Review tools are broad because a
@@ -251,8 +252,8 @@ This repository itself also uses the plugin: five specialists under `.maki/`.
 
 This plugin pack includes a `specialist-subagents` skill that documents how
 to author specialist definitions: the file layout, the complete definition
-schema, per-type tool defaults, the failure modes, how to write instruction
-files, and a primer on how `delegate` invokes specialists.
+schema, per-kind tool defaults, the failure modes, how to write instruction
+files, and a verification checklist.
 
 Maki has no mechanism for a plugin to provide a skill, so you must install it
 manually.

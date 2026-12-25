@@ -295,10 +295,10 @@ function M.parse_verdict(text)
     return verdict
 end
 
--- Extract the one-line summary from a review report. Matches an inline
--- `SUMMARY:` value; when that is empty or the word is a bare heading
--- ("### Summary"), collects the lines that follow it until the next
--- section marker or blank line. Returns the summary with markdown
+-- Extract the summary from a review report. Matches an inline `SUMMARY:`
+-- value and any continuation lines; when that value is empty or the word is a
+-- bare heading ("### Summary"), collects the lines that follow it. Collection
+-- stops at a blank line or section marker. Returns the summary with markdown
 -- stripped, or nil when the report has none.
 function M.parse_summary(text)
     if type(text) ~= "string" then
@@ -312,11 +312,11 @@ function M.parse_summary(text)
         local inline = line:match("%**[Ss][Uu][Mm][Mm][Aa][Rr][Yy]%**%s*:%s*(.-)%s*$")
         if inline then
             inline = strip_markdown(inline)
+            local buf = {}
             if inline ~= "" then
-                return inline
+                buf[#buf + 1] = inline
             end
             -- summary continues on following lines until the next section
-            local buf = {}
             for j = i + 1, #lines do
                 local nxt = lines[j]
                 if is_blank(nxt) or section_marker(nxt) then

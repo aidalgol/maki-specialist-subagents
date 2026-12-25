@@ -5,8 +5,7 @@ description: >
   plugin. Use when the user asks to add or create a specialist, reviewer, or
   subagent; to fix a broken specialist definition; to change what tools or
   model a specialist uses; or asks how to write specialists for the delegate
-  tool. Also covers a primer on how the delegate tool invokes specialists:
-  dispatch forms, kinds, review scopes, and budget knobs.
+  tool.
 ---
 
 <!--
@@ -18,19 +17,23 @@ SPDX-License-Identifier: MIT
 # Authoring specialist subagents
 
 This skill is for the maki-specialist-subagents plugin, which provides the
-`delegate` tool. It teaches you how to define new specialists, and how the
-harness invokes them.
+`delegate` tool. It teaches you how to define specialists and write their
+instruction files; the harness supplies the dispatch mechanics.
 
 ## What specialists are
 
 A specialist is a named subagent that the main agent dispatches through the
 `delegate` tool. Specialists have two types:
 
-- **review**: reviews changes and returns a verdict by default. It has no
-  `delegate` tool and cannot dispatch work itself.
-- **implementation**: changes files by default. It never dispatches: it has
-  no delegate tool. Work it identifies as outside its brief is reported in
-  its summary; the orchestrator dispatches any follow-up.
+- **review**: valid kinds are `review` (default) and `consult`; `task` is
+  refused. A review invocation reviews changes and returns a verdict. It has
+  no `delegate` tool and cannot dispatch work itself.
+- **implementation**: valid kinds are `task` (default), `review`, and
+  `consult`. A task invocation does the work and changes files. It never
+  dispatches: it has no `delegate` tool.
+
+A `consult` invocation answers a question directly, with no review contract
+and no file changes.
 
 Specialists are discovered from two places:
 
@@ -133,8 +136,7 @@ ignored.
 ## Tool defaults
 
 Default tools depend on the dispatch kind, not the specialist type. `type`
-only selects the default kind: `review` for `review`, `task` for
-`implementation`.
+selects the default kind and constrains the valid kinds; see above.
 
 - **Review and consult invocations** get `read`, `index`, `grep`, `glob`,
   `list`, `bash`, `webfetch`, and `websearch`. Review tools are broad because
@@ -150,37 +152,7 @@ only selects the default kind: `review` for `review`, `task` for
   injected into the system prompt at dispatch time.
 
 `tools.only` and `tools.except` only narrow the kind's envelope; neither can
-re-admit an excluded tool. If Maki refuses to open a session because a
-handed-over tool costs more permissions than the plugin holds, the builder
-drops the tool named in the refusal, or an over-cost container when the
-refusal names no droppable tool, and retries. When the session opens, the
-plugin logs a warning naming every dropped tool. A session that still cannot
-open fails with the host's error.
-
-## Permissions
-
-Specialist tool calls are ordinary Maki tool calls, governed by Maki
-permission rules and prompts. The plugin does not vet `bash` commands.
-
-Synchronous specialists use Maki's built-in permission prompt. The plugin
-relay applies only to background specialists and is on by default. Its window
-shows the specialist, tool, and requested scopes, with an input summary for
-common tool inputs:
-
-- `y` allows the call once.
-- `s` allows the same tool and scopes until the session closes.
-- `n` or `Esc` denies the call, and the specialist receives guidance.
-
-The prompt waits 55 seconds. An unanswered prompt, or a window that cannot
-open, denies the call. Relay decisions are not persisted. Pre-allow recurring
-commands in
-`.maki/permissions.toml`. Maki's builtin `<cwd>/**` write rule pre-allows
-writes inside the project, and web tools follow the project's normal
-permission rules.
-
-Set `permission_relay = false` in `setup()` to remove the background relay.
-Synchronous specialists still use Maki's built-in prompt; background
-specialist prompts are denied.
+re-admit an excluded tool.
 
 ## Failure modes
 
@@ -236,8 +208,9 @@ following role-specific areas:
 The dispatch contract already supplies the mechanics: the review method,
 including the rule that findings cite their source location, the
 machine-readable report tail, the severity anchors, the verdict mapping, the
-task summary format, and the consult instructions. Do not repeat them in the
-instruction file, and do not add a `## How to review` section.
+task summary format, the out-of-scope reporting rule, and the consult
+instructions. Do not repeat them in the instruction file, and do not add a
+`## How to review` section.
 
 Project rules stay in project documentation. Define the agent-specific
 behaviour, role, scope, what to flag, and any role-specific report content,
@@ -253,89 +226,10 @@ reference to the rule over restating its content.
 
 Never write delegation routing into an instruction file: do not say when to
 dispatch to which other specialist. Specialists never dispatch. Define the
-scope boundary, and require out-of-scope findings in the summary: what
-needs doing, where (files or paths), and why it is outside the brief. The
-orchestrator routes the follow-ups.
-
-## Delegate primer
-
-Use this primer to choose valid dispatch kinds, scopes, claims, and budgets:
-
-- **Dispatch forms.** A scalar dispatch sends one brief to one specialist. A
-  `targets` list fans out in parallel and returns one aggregated report. Use
-  one `targets` call instead of several sequential calls when several
-  independent specialists apply.
-- **Kinds.** `kind` selects the dispatch envelope; `type` only selects the
-  default kind. A review-type specialist can be `review` or `consult`, never
-  `task`. An implementation specialist can be `task`, `review`, or `consult`.
-  `kind = "review"` runs the review contract, `kind = "task"` delegates
-  implementation work, and `kind = "consult"` asks for judgement with no
-  snapshot, review contract, coverage, or iteration bookkeeping. Its answer
-  is returned in the aggregate report.
-- **Review scopes.** `scope.basis` selects the snapshot:
-  - `changed` (the default): the changed-file set. `scope.files` filters that
-    already computed set; it does not select arbitrary filesystem paths.
-  - `plan`: the ready plan file. It requires a ready plan.
-  - `files`: explicit `scope.files` paths or globs, resolved against the
-    working tree with gitignore handling. Git status is ignored, so this
-    reviews on-disk state. Every path is lexically containment-checked, which
-    is not symlink resolution or a filesystem sandbox. The resolved union is
-    capped by `review_files_cap` (default 2000).
-- **Path claims.** Task dispatches can declare the path globs they intend to
-  touch. Overlapping claims from active siblings warn, or are rejected when
-  `strict_claims` is on. Overlap within the same dispatch to the same
-  specialist is exempt: one fan-out dispatching the same specialist twice
-  with overlapping claims is a deliberate routing decision, not a conflict.
-- **Reporting.** The plugin owns the orchestrator's user-facing reporting
-  format for review findings: the `tool_usage` prompt hint and the footer on
-  completed review aggregates supply it. Do not duplicate that format in a
-  specialist instruction file; define only role-specific report content.
-- **Coverage audit.** A fan-out with review targets ends with one
-  fan-out-level table listing each snapshot path, the reviewers that covered
-  it, and their verdicts. A path no completed review covered is UNCOVERED,
-  with reviewers suggested from `review.files`: every specialist with a
-  matching glob is listed. A completed review covers its paths even when its
-  verdict is unparsed; an unparsed verdict still satisfies no completion gate.
-  Coverage and verdicts guide completion; they are not a hard block.
-- **Budgets.** Defaults: `max_active` 6 concurrent sessions shared across
-  dispatches, with a same-sized semaphore per fan-out;
-  `per_turn_budget` up to 16 targets passing the budget check per `delegate`
-  call; and a fix-to-re-review iteration cap of 3 per reviewer and sorted
-  `scope.files`. Iteration state expires after `iteration_ttl` (default
-  3600 seconds) and resets on plugin reload. Override these through `setup()`:
-  a vendored install calls
-  `require("specialist_subagents").setup({ ... })` from `init.lua`, and a pack
-  install passes a custom `load` function to `maki.pack.add` (see the plugin's
-  README, Configuration). Every budget is enforced in the dispatch handler,
-  never in prompt text. A target that refuses at spec resolution or policy
-  check never consumes a count; every target that reaches the budget check
-  consumes one.
-- **Background dispatches.** `background = true` returns a receipt
-  immediately; the aggregated report arrives as a message when the fan-out
-  completes. Main-only and refused without a task UI (no session to wake, for
-  example under `maki -p`) or when `allow_background` is false; dispatch
-  synchronously instead. Targets refused at validation never open a session
-  and never count toward the run's budget; when the fan-out starts, the
-  receipt lists them as refusal rows (if every target is refused, the call
-  returns an error and the aggregate instead).
-- **In-flight actions.** While a dispatch runs, `action` operates on its
-  specialists instead of dispatching new work. An action cannot be combined
-  with `specialist`, `brief`, `targets`, or `background`, and
-  `action = "message"` needs non-empty `text`. `action = "status"` lists the
-  in-flight dispatches from this session (read-only). `action = "message"`
-  queues text to each matched specialist's live session; when the target has
-  a task id, a compaction is then queued on a best-effort basis, gated by
-  `compact_specialists`. `action = "stop"` closes matched live sessions so
-  their blocked prompts return as cancelled. The `dispatch` option targets
-  one dispatch id from a background receipt; without it, the action applies
-  to every in-flight dispatch opened from this session.
-- **Fresh reviews, no cache.** Reviews that open a session never reuse one,
-  and the plugin persists no review results. A changed-scope review with no
-  matching files can complete without opening a session. A repeated review
-  of unchanged files spends another session and is subject to the
-  fix-to-re-review iteration cap. Completion is judged from the report the
-  dispatch returns: its coverage table, `UNCOVERED` lines, and parsed
-  verdicts.
+role's scope boundary, but do not add an out-of-scope reporting clause: the
+dispatch contract already tells the specialist to report gaps in its summary
+(what needs doing, where, and why) and that the orchestrator routes
+follow-ups.
 
 ## Verification checklist
 
@@ -346,6 +240,10 @@ After writing or changing a specialist definition:
    no discovery warnings name it.
 3. Run one real dispatch and read the report: does the specialist behave as
    its instruction file describes?
-4. Check the Maki log for dispatch-time warnings about missing skills. A
+4. Confirm the instruction file defines the role, scope, and any role-specific
+   guidance, and does not repeat dispatch-contract boilerplate: the review
+   method, report tail, severity anchors, verdict mapping, task summary format,
+   out-of-scope reporting rule, or consult instructions.
+5. Check the Maki log for dispatch-time warnings about missing skills. A
    missing or empty instruction file is not a log warning: the dispatch fails
    with an error naming the file.
