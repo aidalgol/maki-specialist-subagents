@@ -1,5 +1,5 @@
 ---
-name: specialist-subagents
+name: maki-specialist-authoring
 description: >
   Author and maintain specialist definitions for the maki-specialist-subagents
   plugin. Use when the user asks to add or create a specialist, reviewer, or
