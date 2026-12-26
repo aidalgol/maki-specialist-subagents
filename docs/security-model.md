@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 Aidan Gauland <aidalgol+git@fastmail.net>
 SPDX-License-Identifier: MIT
 -->
 
-# Security
+# Security Model
 
 ## Introduction
 
@@ -180,9 +180,9 @@ The controls that preserve orchestration authority are:
 - Sessions are spec-driven. `mcp` defaults to false and is enabled only when
   the specialist definition sets it. Model and thinking clamps pass through to
   the session.
-- Review and implementation tool sets differ. Review sessions receive read
-  tools plus `bash` and web tools. Their broad command access relies on Maki
-  permissions, not plugin command vetting.
+- Review/consult and task tool sets differ. Review and consult sessions
+  receive read tools plus `bash` and web tools. Their broad command access
+  relies on Maki permissions, not plugin command vetting.
 - Dispatch handlers close sessions and release bookkeeping on success, error,
   and cancellation. This includes the session, relay attribution, concurrency
   slot, claim rows, and running-dispatch registry entries.
@@ -241,6 +241,12 @@ Review report text is untrusted model output. The review contract is narrow:
   appended to completed review aggregates is fixed plugin text. Findings,
   summaries, and raw report prose remain untrusted model-written data. The
   parser does not sanitize them.
+- The per-chunk schedule is prompt-level guidance, not a harness control: the
+  `tool_usage` hint tells the orchestrator to run the review gate when a
+  substantial chunk of work is complete, not after every change, and to stop
+  automatic review for that chunk once the gate is satisfied. The harness
+  evaluates verdicts and coverage per fan-out; the iteration cap is a resource
+  backstop, not a workflow driver.
 
 The coverage audit reports what the dispatched reviews covered, not
 correctness:

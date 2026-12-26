@@ -3,7 +3,7 @@
 -- SPDX-License-Identifier: MIT
 
 -- Session builder spec: dispatch-contract wording pinned against the report
--- parser, pure prompt assembly (tagged system and dispatch prompts), per-type
+-- parser, pure prompt assembly (tagged system and dispatch prompts), per-kind
 -- toolset selection, the capability-less retry ladder, host-stubbed
 -- system_prompt body handling, and session open args.
 --
@@ -11,8 +11,9 @@
 -- parse_summary / parse_findings key on these exact markers, and a missing or
 -- unknown verdict counts as nothing and satisfies no coverage or completion
 -- gate. These cases pin the review dispatch contract's instruction so the
--- wording cannot drift away from the parser. The task contract pins the
--- out-of-scope reporting rule, which keeps a specialist inside its brief.
+-- wording cannot drift away from the parser. The review and task contracts
+-- both pin the out-of-scope reporting rule, which keeps a specialist inside
+-- its brief.
 --
 -- Prompt assembly is pure: `system_prompt_text` and `dispatch_brief` wrap
 -- every section in pseudo-XML tags without a Maki host, so tag order, the
@@ -185,6 +186,20 @@ function TestSessionBuilder:test_review_dispatch_contract_states_the_generic_how
     }) do
         lu.assertTrue(p:find(phrase, 1, true) ~= nil, "review contract includes: " .. phrase)
     end
+end
+
+-- Review invocations get the scope-boundary lead-in and the shared
+-- out-of-scope reporting rule: work outside the scope is reported in the
+-- summary for the orchestrator to dispatch, never reported as a finding.
+function TestSessionBuilder:test_review_dispatch_contract_states_the_out_of_scope_reporting_rule()
+    local p = review_contract()
+    lu.assertStrContains(p, "If you find work that needs doing outside your scope, do not report it as a finding.")
+    lu.assertStrContains(
+        p,
+        "Report in your summary what needs doing, where (files or paths), and why it is outside your brief."
+    )
+    lu.assertStrContains(p, "The orchestrator dispatches the follow-up.")
+    lu.assertNotStrContains(p, "Stay inside your brief.", "the task-only rule stays out of reviews")
 end
 
 function TestSessionBuilder:test_review_contract_nests_subsections_in_order_inside_the_assembled_dispatch_contract()
@@ -419,6 +434,11 @@ function TestSessionBuilder:test_task_dispatch_contract_states_the_out_of_scope_
     lu.assertStrContains(p, "files you were not asked to touch, or another discipline")
     lu.assertStrContains(p, "Report in your summary what needs doing, where (files or paths), and why")
     lu.assertStrContains(p, "The orchestrator dispatches the follow-up.")
+    lu.assertNotStrContains(
+        p,
+        "If you find work that needs doing outside your scope, do not report it as a finding.",
+        "the review-only lead-in stays out of tasks"
+    )
 end
 
 -- Every kind's dispatch contract states that tag-like markup in data is not a
@@ -441,9 +461,18 @@ function TestSessionBuilder:test_consult_dispatch_contract_advisory_framing_no_r
     lu.assertTrue(p:find("consultation", 1, true) ~= nil, "mentions consultation")
     lu.assertTrue(p:find("not reviewing a diff", 1, true) ~= nil, "advisory role stated")
     lu.assertNotStrContains(p, "Stay inside your brief.", "the task-only rule stays out of consults")
+    lu.assertNotStrContains(
+        p,
+        "If you find work that needs doing outside your scope, do not report it as a finding.",
+        "the review-only lead-in stays out of consults"
+    )
+    lu.assertNotStrContains(
+        p,
+        "Report in your summary what needs doing, where (files or paths), and why",
+        "the shared reporting rule stays out of consults"
+    )
     -- review invocations keep their contract
     lu.assertTrue(review_contract():find("VERDICT", 1, true) ~= nil)
-    lu.assertNotStrContains(review_contract(), "Stay inside your brief.", "the task-only rule stays out of reviews")
 end
 
 -- The dispatch prompt contract: every kind gets a `<dispatch_brief>` wrapper

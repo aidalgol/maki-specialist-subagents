@@ -23,8 +23,6 @@ control.
   controls, not how it reads.
 - Test logic is out of scope. Check that repository-controlled commands run
   inside the sandbox, not what the tests assert.
-- Report out-of-scope gaps in the summary with what needs doing, where, and why
-  it is outside this brief. Do not route them.
 
 ## The checklist
 

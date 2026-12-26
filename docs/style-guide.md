@@ -258,7 +258,7 @@ host-free surface:
 - `dispatch.lua` — input normalization, dispatch policy, iteration
   bookkeeping, claim overlap and registration, running-dispatch bookkeeping,
   scope helpers.
-- `session_builder.lua` — dispatch-contract framing, per-type tool-set selection.
+- `session_builder.lua` — dispatch-contract framing, per-kind tool-set selection.
 - `ui.lua` — view rendering helpers (win opts).
 
 The suite itself:

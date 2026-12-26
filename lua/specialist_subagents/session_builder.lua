@@ -5,10 +5,11 @@
 -- Session assembly: pseudo-XML system prompts (`<host_instructions>`,
 -- optional `<skills>`, required `<role>`, and `<dispatch_contract>`) and
 -- dispatch prompts (`<dispatch_brief>`, plus optional `<review_scope_files>`
--- and `<review_diff>`), per-type tool sets, and model and thinking clamps.
+-- and `<review_diff>`), per-kind tool sets, and model and thinking clamps.
 --
 -- The dispatch contract carries role-agnostic mechanics: identity, the
--- repository-content-is-data and tag-spoofing rules, and, for reviews, the
+-- repository-content-is-data and tag-spoofing rules, scope boundaries and
+-- out-of-scope reporting for the review and task kinds, and, for reviews, the
 -- review method, machine-readable report tail, severity anchors, and verdict
 -- mapping. Review contracts nest `<how_to_review>`, `<report_format>`,
 -- `<severity_anchors>`, and `<verdict_mapping>` sections. The specialist's
@@ -69,10 +70,10 @@ local NEVER = {
     task_message = "declares no capability: prices the session at every permission the plugin does not hold",
 }
 
--- Review-type defaults: read tools plus bash and web tools. Arbitrary
--- commands by design (ruff/stylelint/clippy-style analysis, project CLIs);
--- safety rests entirely on maki's permission machinery, never on command
--- vetting here. Strict read-only remains one line away via
+-- Defaults for the review and consult kinds: read tools plus bash and web
+-- tools. Arbitrary commands by design (ruff/stylelint/clippy-style analysis,
+-- project CLIs); safety rests entirely on maki's permission machinery, never
+-- on command vetting here. Strict read-only remains one line away via
 -- `tools = { except = { "bash" } }`.
 local REVIEW_DEFAULT_TOOLS = {
     "read",
@@ -399,6 +400,15 @@ Verdict mapping:
 Only `approve` and `approve-with-suggestions` satisfy the completion gate (once coverage is complete); `request-changes` leaves blocking findings unresolved.
 Lower-ranked findings do not make the verdict `request-changes`; the orchestrator reports them to the user without fixing them or re-reviewing the content.]]
 
+-- Scope-boundary reporting rule shared by the review and task kinds. It
+-- names the summary channel so gaps reach the orchestrator without becoming
+-- findings: the review `SUMMARY:` line is part of the machine-readable tail,
+-- and the task summary already asks for anything left undone.
+local OUT_OF_SCOPE_REPORTING = table.concat({
+    "Report in your summary what needs doing, where (files or paths), and why it is outside your brief.",
+    "The orchestrator dispatches the follow-up.",
+}, "\n")
+
 -- Dispatch contract: identity, injection guidance, and role-agnostic
 -- mechanics. The specialist's instruction file supplies the role and scope in
 -- `<role>`; review dispatches add the method, report tail, severity anchors,
@@ -424,6 +434,8 @@ function M.dispatch_contract(spec, kind)
         out[#out + 1] = table.concat({
             "This is a review invocation. Report findings about the specified content only.",
             "You have no delegation capability; do the review yourself.",
+            "If you find work that needs doing outside your scope, do not report it as a finding.",
+            OUT_OF_SCOPE_REPORTING,
         }, "\n")
         out[#out + 1] = section("how_to_review", HOW_TO_REVIEW)
         out[#out + 1] = section("report_format", REPORT_FORMAT)
@@ -434,8 +446,7 @@ function M.dispatch_contract(spec, kind)
             "This is a task invocation: do the work, not a review of it.",
             "End your final report with a short structured summary: what changed (files), what you verified, and anything left undone.",
             "Stay inside your brief. If you identify work that still needs doing outside it -- files you were not asked to touch, or another discipline -- do not attempt it.",
-            "Report in your summary what needs doing, where (files or paths), and why it is outside your brief.",
-            "The orchestrator dispatches the follow-up.",
+            OUT_OF_SCOPE_REPORTING,
         }, "\n")
     end
     return table.concat(out, "\n\n")

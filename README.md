@@ -55,19 +55,26 @@ and any live invocations.
 
 ## The `AGENTS.md` gate recipe
 
-If you want some of your specialists to act as a final review gate, verified by
-the harness rather than trusted as a convention, put the following recipe in
-your project's `AGENTS.md`:
+If you want some of your specialists to act as a final review gate, put the
+following recipe in your project's `AGENTS.md`. The recipe schedules the gate
+per substantial chunk of work; the harness verifies verdicts and coverage.
 
-> Before finishing, dispatch the relevant area specialists in one `delegate`
-> `targets` call (your judgment). Completion requires the report's coverage
-> table to show every changed file passing, with no `UNCOVERED` entries, and
-> the verdict to satisfy the verdict condition. All three canonical verdicts
-> count as parsed review coverage; a missing or unknown verdict counts as
-> nothing. Only `approve` and `approve-with-suggestions` satisfy the completion
-> gate (once coverage is complete); `request-changes` leaves blocking findings
-> unresolved. Report remaining findings to the user instead of fixing them or
-> rerunning the review. Every review dispatch runs a fresh session.
+> Run the review gate when a substantial chunk of work is complete (the user's
+> requested task or an approved plan), not after individual edits. Dispatch the
+> relevant area specialists in one `delegate` `targets` call (your judgment).
+> Completion requires the report's coverage table to show every changed file
+> passing, with no `UNCOVERED` entries, and the verdict to satisfy the verdict
+> condition. All three canonical verdicts count as parsed review coverage; a
+> missing or unknown verdict counts as nothing. Only `approve` and
+> `approve-with-suggestions` satisfy the completion gate (once coverage is
+> complete); `request-changes` leaves blocking findings unresolved; fix the
+> blocking findings and rerun the review to complete the same gate. Report
+> remaining findings to the user instead of fixing them or rerunning the
+> review. A satisfied gate ends automatic review for that chunk: after
+> addressing findings from a review that satisfied the gate, report the fixes
+> and do not dispatch another review unless the user asks for one or a new
+> substantial chunk of work is complete. Every review dispatch runs a fresh
+> session.
 
 ## Report format
 
@@ -127,7 +134,7 @@ return {
 
   -- Optional.
   -- `only` and `except` are mutually exclusive.
-  -- Defaults differ depending on the value of `type`. See below.
+  -- Defaults depend on the dispatch kind. See below.
   tools = {
     -- Explicitly specify tools available to this specialist.
     only = { "read", "index", "grep", "glob", "list", "bash" }
@@ -174,9 +181,10 @@ specialist dispatch in every project.
 
 ### Tool defaults
 
-The default tool set depends on the dispatch kind. A specialist's `type` selects
-the default kind: `review` for `type = "review"`, and `task` for
-`type = "implementation"`.
+The default tool set depends on the dispatch kind. A specialist's `type`
+selects the default kind and constrains the valid kinds: `type = "review"`
+accepts `review` (default) and `consult`, never `task`;
+`type = "implementation"` accepts `task` (default), `review`, and `consult`.
 
 - **Review and consult invocations** get `read`, `index`, `grep`, `glob`, `list`,
   `bash`, `webfetch`, and `websearch`. Review tools are broad because a
@@ -251,8 +259,8 @@ This repository itself also uses the plugin: five specialists under `.maki/`.
 
 This plugin pack includes a `specialist-subagents` skill that documents how
 to author specialist definitions: the file layout, the complete definition
-schema, per-type tool defaults, the failure modes, how to write instruction
-files, and a primer on how `delegate` invokes specialists.
+schema, per-kind tool defaults, the failure modes, how to write instruction
+files, and a verification checklist.
 
 Maki has no mechanism for a plugin to provide a skill, so you must install it
 manually.

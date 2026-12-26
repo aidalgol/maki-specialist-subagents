@@ -98,7 +98,7 @@ local DELEGATE_SCHEMA = {
         kind = {
             type = "string",
             enum = { "review", "task", "consult" },
-            description = 'Dispatch envelope. Defaults to the specialist\'s type. kind = "review" invokes an implementation specialist in review mode. kind = "consult" asks a specialist for advice/judgement: no review contract, nothing recorded, the answer comes back as the report (main-only).',
+            description = 'Dispatch envelope. Defaults to "review" for review-type specialists and "task" for implementation-type specialists. Review-type accepts only kind = "review" or "consult"; implementation-type accepts "task", "review", or "consult". kind = "review" invokes an implementation specialist in review mode. kind = "consult" asks a specialist for advice/judgement: no review contract, nothing recorded, the answer comes back as the report (main-only).',
         },
         scope = {
             type = "object",
@@ -234,11 +234,11 @@ maki.api.register_prompt_hint({
         end
         lines[#lines + 1] = table.concat({
             "Guidance:",
-            "- Delegate reviews before declaring work complete; run independent specialists in one `targets` call.",
+            "- Run the review gate when a substantial chunk of work is complete (the user's requested task or an approved plan), not after individual edits; run independent specialists in one `targets` call.",
             "- Resolve a report's UNCOVERED lines (changed files no dispatched scope covered) before declaring a review pass.",
-            "- Review verdicts: all three canonical verdicts count as parsed review coverage; a missing or unknown verdict counts as nothing. Completion requires complete coverage and a verdict that satisfies the verdict condition: only `approve` and `approve-with-suggestions` satisfy the completion gate (once coverage is complete). `request-changes` leaves blocking findings unresolved; fix the blocking findings and rerun the review. Report remaining findings to the user instead of fixing them or rerunning the review.",
+            "- Review verdicts: all three canonical verdicts count as parsed review coverage; a missing or unknown verdict counts as nothing. Completion requires complete coverage and a verdict that satisfies the verdict condition: only `approve` and `approve-with-suggestions` satisfy the completion gate (once coverage is complete). `request-changes` leaves blocking findings unresolved; fix the blocking findings and rerun the review to complete the same gate. Report remaining findings to the user instead of fixing them or rerunning the review.",
             "- " .. Report.reporting_guidance(),
-            "- Fix<->re-review rounds are capped per reviewer and scope; change the content or accept the findings instead of re-dispatching.",
+            "- Fix<->re-review rounds are capped per reviewer and scope as a backstop; do not re-review just because the cap allows it.",
             "- Task dispatches to implementation specialists record path claims; overlapping claims warn (or refuse under strict_claims). Overlap within the same dispatch to the same specialist is exempt — the caller routed it deliberately.",
             "- Specialists never dispatch: they have no delegate tool. A specialist that finds work outside its brief reports the gap in its summary (what needs doing, where, and why it is outside the brief); you route the follow-up.",
             '- Long fan-outs can run in the background: background = true returns a receipt immediately and the aggregate report arrives as a message — do not re-dispatch. action = "status"/"message"/"stop" operates on in-flight dispatches.',
