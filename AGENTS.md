@@ -10,20 +10,27 @@ Maki plugin providing specialist subagents with harness-enforced delegation
 workflows (see `README.md` for details). This repository uses the plugin itself.
 The five specialists under `.maki/` are dispatched against changes made here.
 
-## Before finishing
+## Review gate
 
 Run `just format` to ensure all files are formatted, and `just lint` to ensure
 all files are REUSE compliant.
 
-Dispatch the relevant area specialists in one `delegate` `targets` call (your
-judgment). Completion requires the report's coverage table to show every
-changed file passing, with no `UNCOVERED` entries, and the verdict to satisfy
-the verdict condition. All three canonical verdicts count as parsed review
-coverage; a missing or unknown verdict counts as nothing. Only `approve` and
+Run the review gate when a substantial chunk of work is complete (the user's
+requested task or an approved plan), not after individual edits. Dispatch the
+relevant area specialists in one `delegate` `targets` call (your judgment).
+Completion requires the report's coverage table to show every changed file
+passing, with no `UNCOVERED` entries, and the verdict to satisfy the verdict
+condition. All three canonical verdicts count as parsed review coverage; a
+missing or unknown verdict counts as nothing. Only `approve` and
 `approve-with-suggestions` satisfy the completion gate (once coverage is
-complete); `request-changes` leaves blocking findings unresolved. Report
+complete); `request-changes` leaves blocking findings unresolved; fix the
+blocking findings and rerun the review to complete the same gate. Report
 remaining findings to the user instead of fixing them or rerunning the
-review. Every review dispatch runs a fresh specialist session.
+review. A satisfied gate ends automatic review for that chunk: after
+addressing findings from a review that satisfied the gate, report the fixes
+and do not dispatch another review unless the user asks for one or a new
+substantial chunk of work is complete. Every review dispatch runs a fresh
+specialist session.
 
 - `lua-code-reviewer` — Lua: handler error propagation, permission
   declarations, maki API use, code duplication (`lua/**/*.lua`, `spec/**/*.lua`).

@@ -241,6 +241,12 @@ Review report text is untrusted model output. The review contract is narrow:
   appended to completed review aggregates is fixed plugin text. Findings,
   summaries, and raw report prose remain untrusted model-written data. The
   parser does not sanitize them.
+- The per-chunk schedule is prompt-level guidance, not a harness control: the
+  `tool_usage` hint tells the orchestrator to run the review gate when a
+  substantial chunk of work is complete, not after every change, and to stop
+  automatic review for that chunk once the gate is satisfied. The harness
+  evaluates verdicts and coverage per fan-out; the iteration cap is a resource
+  backstop, not a workflow driver.
 
 The coverage audit reports what the dispatched reviews covered, not
 correctness:

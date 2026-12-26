@@ -1119,6 +1119,8 @@ function TestReport:test_reporting_guidance_lists_shared_rules()
         g,
         "A missing or unknown verdict has no heading; report it as unparsed verdict, and it satisfies no gate."
     )
+    lu.assertStrContains(g, "A satisfied gate ends automatic review for that chunk")
+    lu.assertStrContains(g, "do not dispatch another review unless the user asks for one")
 end
 
 -- Each canonical verdict renders as a full report form in canonical order:

@@ -761,6 +761,9 @@ function M.reporting_guidance()
     out[#out + 1] = "Keep the verdict unchanged: the heading always follows the report's canonical verdict, "
         .. "and only the count of remaining findings changes. A missing or unknown verdict has no heading; "
         .. "report it as unparsed verdict, and it satisfies no gate."
+    out[#out + 1] = "A satisfied gate ends automatic review for that chunk of work: after addressing findings "
+        .. "from a review that satisfied the gate, report the fixes and do not dispatch another review unless "
+        .. "the user asks for one or a new substantial chunk of work is complete."
     return table.concat(out, "\n")
 end
 

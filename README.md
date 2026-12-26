@@ -55,19 +55,26 @@ and any live invocations.
 
 ## The `AGENTS.md` gate recipe
 
-If you want some of your specialists to act as a final review gate, verified by
-the harness rather than trusted as a convention, put the following recipe in
-your project's `AGENTS.md`:
+If you want some of your specialists to act as a final review gate, put the
+following recipe in your project's `AGENTS.md`. The recipe schedules the gate
+per substantial chunk of work; the harness verifies verdicts and coverage.
 
-> Before finishing, dispatch the relevant area specialists in one `delegate`
-> `targets` call (your judgment). Completion requires the report's coverage
-> table to show every changed file passing, with no `UNCOVERED` entries, and
-> the verdict to satisfy the verdict condition. All three canonical verdicts
-> count as parsed review coverage; a missing or unknown verdict counts as
-> nothing. Only `approve` and `approve-with-suggestions` satisfy the completion
-> gate (once coverage is complete); `request-changes` leaves blocking findings
-> unresolved. Report remaining findings to the user instead of fixing them or
-> rerunning the review. Every review dispatch runs a fresh session.
+> Run the review gate when a substantial chunk of work is complete (the user's
+> requested task or an approved plan), not after individual edits. Dispatch the
+> relevant area specialists in one `delegate` `targets` call (your judgment).
+> Completion requires the report's coverage table to show every changed file
+> passing, with no `UNCOVERED` entries, and the verdict to satisfy the verdict
+> condition. All three canonical verdicts count as parsed review coverage; a
+> missing or unknown verdict counts as nothing. Only `approve` and
+> `approve-with-suggestions` satisfy the completion gate (once coverage is
+> complete); `request-changes` leaves blocking findings unresolved; fix the
+> blocking findings and rerun the review to complete the same gate. Report
+> remaining findings to the user instead of fixing them or rerunning the
+> review. A satisfied gate ends automatic review for that chunk: after
+> addressing findings from a review that satisfied the gate, report the fixes
+> and do not dispatch another review unless the user asks for one or a new
+> substantial chunk of work is complete. Every review dispatch runs a fresh
+> session.
 
 ## Report format
 
